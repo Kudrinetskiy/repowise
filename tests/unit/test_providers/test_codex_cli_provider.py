@@ -303,16 +303,20 @@ async def test_generate_passes_unknown_model_effort_without_catalog_block(
     assert args[args.index("--model") + 1] == "future-codex"
 
 
-async def test_generate_uses_jsonl_usage_and_ignores_noise(monkeypatch, tmp_path):
+async def test_generate_uses_final_jsonl_reply_and_usage(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda cmd: "codex" if cmd == "codex" else None)
 
     async def fake_exec(*_args: str, **_kwargs: Any) -> FakeProcess:
-        return FakeProcess(stdout=_success_jsonl("OK"))
+        commentary = _jsonl(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "Still working."}}
+        )
+        return FakeProcess(stdout=commentary + _success_jsonl("OK"))
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
 
     result = await CodexCliProvider(repo_path=tmp_path).generate("sys", "user")
 
+    assert result.content == "OK"
     assert result.input_tokens == 120
     assert result.output_tokens == 40
     assert result.cached_tokens == 30

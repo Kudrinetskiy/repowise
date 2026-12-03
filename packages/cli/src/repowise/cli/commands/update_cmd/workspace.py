@@ -214,12 +214,21 @@ def _scan_workspace(
     verbose: bool,
 ) -> _WorkspaceScan:
     """Print each repo's staleness and sort the stale ones into docs and index-only."""
+    from repowise.core.pipeline.cleanup_debt import has_pending_cleanup
+
     scan = _WorkspaceScan()
     for entry in ws_config.repos:
         if repo_alias and entry.alias != repo_alias:
             continue
         abs_path = (ws_root / entry.path).resolve()
         repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
+        if repo.indexed and has_pending_cleanup(abs_path):
+            # The delegated path obtains the same repo lock even at unchanged
+            # HEAD. The workspace core path would otherwise skip the ledger.
+            scan.stale_count += 1
+            scan.docs_aliases.add(entry.alias)
+            console.print(f"  {entry.alias:<20} [yellow]search cleanup pending[/yellow]")
+            continue
         if repo.is_stale:
             scan.stale_count += 1
             if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
@@ -300,7 +309,9 @@ def _wants_docs_update(
     # A template wiki re-renders the changed files' pages for free on the
     # single-repo path; the core index-only path would freeze it. Model-written
     # pages a user upgraded stay put.
-    return resolve_docs_mode(repo_state) == "deterministic"
+    # Both kinds of existing wiki contain structural cards. The core-only path
+    # does not render them; delegated updates retain the explicit no-model flag.
+    return resolve_docs_mode(repo_state) in {"deterministic", "llm"}
 
 
 def _reconcile_up_to_date(ws_root: Path, up_to_date_repos: list[tuple[Path, str]]) -> None:

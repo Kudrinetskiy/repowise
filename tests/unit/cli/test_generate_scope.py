@@ -103,6 +103,7 @@ class _FakeGroup:
 
     def __init__(self, key: str) -> None:
         self.key = key
+        self.file_paths: tuple[str, ...] = ()
 
 
 class _FakeSelection:
@@ -200,7 +201,7 @@ def test_narrow_leaves_a_model_free_page_out_of_the_plan_and_the_price() -> None
     module = _Row("module_page:src", "module_page", "src", "openai")
     overview = _Row("repo_overview:demo", "repo_overview", "demo", "openai")
     deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], repo_wide_ids=(overview.id, free.id)
+        module_groups=[_FakeGroup("src")], scc_groups=[], repo_wide_ids=(overview.id, free.id)
     )
 
     def plan(*rows: _Row):
@@ -225,3 +226,81 @@ def test_narrow_leaves_a_model_free_page_out_of_the_plan_and_the_price() -> None
         "module_page": 1,
         "repo_overview": 1,
     }
+
+
+def test_all_scope_replaces_retired_module_ids_with_current_selection() -> None:
+    records = [
+        PageRecord("file_page:pkg/current.py", "file_page", "pkg/current.py", is_template=False),
+        PageRecord("module_page:pkg/retired", "module_page", "pkg/retired", is_template=False),
+        PageRecord("repo_overview:demo", "repo_overview", "demo", is_template=False),
+        PageRecord(
+            "onboarding:project-overview",
+            "onboarding",
+            "project-overview",
+            is_template=False,
+        ),
+    ]
+
+    @dataclass(frozen=True)
+    class _MG:
+        key: str
+        file_paths: tuple[str, ...]
+
+    deps = build_page_dependencies(
+        module_groups=[_MG("pkg/current", ("pkg/current.py",))],
+        scc_groups=[],
+        repo_wide_ids=("repo_overview:demo", "onboarding:project-overview"),
+    )
+
+    plan = resolve_scope(
+        records=records,
+        intent=PageSelectionIntent(all_pages=True),
+        cascade_mode="none",
+        deps=deps,
+    )
+
+    assert plan.generate_ids == {
+        "file_page:pkg/current.py",
+        "module_page:pkg/current",
+        "repo_overview:demo",
+        "onboarding:project-overview",
+    }
+    assert plan.stale_ids == set()
+    assert plan.retired_page_ids == ("module_page:pkg/retired",)
+
+
+def test_explicit_retired_page_is_reported_and_not_generated() -> None:
+    records = [
+        PageRecord("module_page:pkg/retired", "module_page", "pkg/retired", is_template=False)
+    ]
+    deps = build_page_dependencies(
+        module_groups=[],
+        scc_groups=[],
+        repo_wide_ids=("repo_overview:demo",),
+    )
+
+    plan = resolve_scope(
+        records=records,
+        intent=PageSelectionIntent(page_ids=("module_page:pkg/retired",)),
+        cascade_mode="none",
+        deps=deps,
+    )
+
+    assert plan.generate_ids == set()
+    assert plan.retired_page_ids == ("module_page:pkg/retired",)
+    assert plan.unknown_page_ids == ()
+
+
+def test_current_generation_ids_include_rollup_modules_without_direct_files() -> None:
+    @dataclass(frozen=True)
+    class _MG:
+        key: str
+        file_paths: tuple[str, ...]
+
+    deps = build_page_dependencies(
+        module_groups=[_MG("pkg", ())],
+        scc_groups=[],
+        repo_wide_ids=("repo_overview:demo",),
+    )
+
+    assert deps.current_generation_ids == frozenset({"module_page:pkg", "repo_overview:demo"})

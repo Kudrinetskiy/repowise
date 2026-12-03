@@ -190,6 +190,12 @@ def mcp_command(
         repowise mcp --no-workspace      # force single-repo mode
         repowise mcp --transport streamable-http  # HTTP on port 7338
     """
+    if transport == "stdio":
+        from repowise.server.mcp_server._stdio_logging import route_logging_to_stderr
+
+        # Configuration and workspace discovery precede the server's own guard.
+        route_logging_to_stderr()
+
     if path is None:
         repo_path = find_repowise_repo_root(Path.cwd()) or resolve_repo_path(None)
     else:

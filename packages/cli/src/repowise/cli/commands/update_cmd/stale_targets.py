@@ -12,8 +12,8 @@ def can_regenerate_pages(run: UpdateRun, opts: UpdateOptions) -> bool:
     if opts.defer_docs:
         return False
     if run.index_only:
-        # Index-only renders template wikis only; model pages wait for a model run.
-        return resolve_docs_mode(run.state) == "deterministic"
+        # These targets are structural even when their wiki also contains prose.
+        return resolve_docs_mode(run.state) in {"deterministic", "llm"}
     # An explicit --provider or --docs asked for a model: resolve (or prompt) as before.
     if opts.provider_name is not None or opts.docs_flag is True:
         return True

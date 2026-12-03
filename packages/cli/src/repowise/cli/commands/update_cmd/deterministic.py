@@ -108,6 +108,66 @@ async def _prior_bodies(session: Any, repo_path: Path, page_ids: list[str]) -> d
         return {}
 
 
+def load_model_page_ids(repo_path: Path) -> set[str]:
+    """Identify saved model prose before any structural rendering or retirement."""
+    from sqlalchemy import select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import Page
+
+    async def load() -> set[str]:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                if repo is None:
+                    return set()
+                rows = await session.execute(
+                    select(Page.id).where(
+                        Page.repository_id == repo.id,
+                        Page.provider_name.not_in(("template", "")),
+                    )
+                )
+                return set(rows.scalars())
+        finally:
+            await engine.dispose()
+
+    return run_async(load())
+
+
+def load_live_template_spotlight_ids(repo_path: Path) -> set[str]:
+    """Only live structural symbol cards owned by this repository may be retained."""
+    from sqlalchemy import select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import Page
+
+    async def load() -> set[str]:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                if repo is None:
+                    return set()
+                rows = await session.execute(
+                    select(Page.id).where(
+                        Page.repository_id == repo.id,
+                        Page.page_type == "symbol_spotlight",
+                        Page.provider_name == "template",
+                        Page.freshness_status != "tombstone",
+                    )
+                )
+                return set(rows.scalars())
+        finally:
+            await engine.dispose()
+
+    return run_async(load())
+
+
 def regenerate_deterministic_pages(
     *,
     repo_path: Path,
@@ -125,6 +185,7 @@ def regenerate_deterministic_pages(
     full_scope: bool = False,
     stats_out: dict[str, int] | None = None,
     embed_during_generation: bool = True,
+    excluded_page_ids: set[str] | None = None,
 ) -> list:
     """Re-render the template pages for *regenerate_paths*. Never raises.
 
@@ -154,6 +215,7 @@ def regenerate_deterministic_pages(
         full_scope=full_scope,
         stats_out=stats_out,
         embed_during_generation=embed_during_generation,
+        excluded_page_ids=excluded_page_ids,
     )
 
 
@@ -173,6 +235,7 @@ def regenerate_deterministic_page_ids(
     prior_page_ids: dict | None = None,
     vector_store: Any = None,
     stats_out: dict[str, int] | None = None,
+    embed_during_generation: bool = True,
 ) -> list:
     """Render exact deterministic page ids from the complete repository view.
 
@@ -206,6 +269,7 @@ def regenerate_deterministic_page_ids(
         only_page_ids=page_ids,
         vector_store=vector_store,
         stats_out=stats_out,
+        embed_during_generation=embed_during_generation,
     )
     onboarding = {pid for pid in page_ids if pid.startswith("onboarding:")}
     if onboarding and len(degraded) == degraded_before:
@@ -255,6 +319,7 @@ def _render_pages(
     vector_store: Any = None,
     stats_out: dict[str, int] | None = None,
     embed_during_generation: bool = True,
+    excluded_page_ids: set[str] | None = None,
 ) -> list:
     """Render the changed files' pages from structure (free, no LLM).
 
@@ -288,6 +353,24 @@ def _render_pages(
         return []
 
     try:
+        if excluded_page_ids:
+            from repowise.core.generation.models import compute_page_id
+
+            if only_page_ids is None:
+                file_ids = {
+                    compute_page_id("file_page", pf.file_info.path) for pf in affected_parsed
+                }
+                spotlight_ids = {
+                    compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{symbol.name}")
+                    for pf in affected_parsed
+                    for symbol in pf.symbols
+                }
+                only_page_ids = file_ids | spotlight_ids
+                if full_scope:
+                    only_page_ids |= set(prior_page_ids or {})
+            only_page_ids = only_page_ids - excluded_page_ids
+            if not only_page_ids:
+                return []
         config = GenerationConfig.from_repo_config(
             cfg,
             deterministic=True,
@@ -350,6 +433,7 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
+                    persisted_page_ids=load_live_template_spotlight_ids(repo_path),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )
@@ -470,6 +554,13 @@ async def _persist_async(
             await fts.index_pages(generated_pages)
         except Exception as exc:
             degraded.append(f"Full-text index: {exc}")
+            from repowise.core.pipeline.persist import mark_page_ids_stale
+
+            async with get_session(sf) as session:
+                await mark_page_ids_stale(
+                    session, repo_id, [page.page_id for page in generated_pages]
+                )
+            raise
     finally:
         await engine.dispose()
     return total

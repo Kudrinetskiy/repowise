@@ -31,7 +31,7 @@ from repowise.core.ingestion.symbol_identity import is_type_forward_declaration
 from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbol_use_edges
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
-from ..categories import file_category
+from ..categories import CATEGORY_DOC, file_category
 from ..entry_points import orientation_entry_points, rank_entry_point_paths
 from ..models import GenerationConfig
 from ..public_api import is_public_api
@@ -400,16 +400,16 @@ class ContextAssembler:
         in_edges = file_dependency_neighbors(graph, path, incoming=True)
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
 
-        # Decoded to derive the vocabulary below, and deliberately not carried on
-        # the returned context. The context used to hold a ``file_source_snippet``
-        # trimmed to ``token_budget`` (48k tokens ≈ 190KB), which for most files
-        # is the entire file — and no template, prompt or caller ever read it.
-        # A generation run keeps one context per code file alive from level 2
-        # until it ends, so that field amounted to a second copy of the whole
-        # repository's source resident for the length of the run, which is what
-        # exhausted memory on large repositories (issue #1394). ``source_text``
-        # is local, so it is freed as soon as this function returns.
+        # Decode to derive the vocabulary below. Do not retain source text in
+        # code-file contexts: a run keeps them alive through all levels, and a
+        # second copy of the source exhausted memory on large repos (#1394).
+        # Documentation is the exception: its text is the file page's content.
         source_text = source_bytes.decode("utf-8", errors="replace")
+        category = file_category(
+            path,
+            parsed.file_info.language,
+            is_config=getattr(parsed.file_info, "is_config", False),
+        )
 
         # Dependency summaries from already-completed pages
         dep_summaries: dict[str, str] = {}
@@ -456,11 +456,7 @@ class ContextAssembler:
             is_api_contract=parsed.file_info.is_api_contract,
             is_entry_point=parsed.file_info.is_entry_point,
             is_test=parsed.file_info.is_test,
-            file_category=file_category(
-                path,
-                parsed.file_info.language,
-                is_config=getattr(parsed.file_info, "is_config", False),
-            ),
+            file_category=category,
             parse_errors=parsed.parse_errors,
             estimated_tokens=used,
             git_metadata=git_meta,
@@ -487,6 +483,7 @@ class ContextAssembler:
             # against the prompt budget because it is page content rather than
             # model input.
             file_vocabulary=file_vocabulary(source_text),
+            file_source_snippet=source_text if category == CATEGORY_DOC else "",
         )
 
     # ------------------------------------------------------------------

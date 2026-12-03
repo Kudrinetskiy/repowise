@@ -66,7 +66,6 @@ class IncrementalPersist(PersistRun):
     tombstoned_page_ids: list[str] = field(default_factory=list)
     # Same contract, for rows of a page that has been retired outright.
     swept_page_ids: list[str] = field(default_factory=list)
-    deselected_page_ids: list[str] = field(default_factory=list)
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
     # Refusals from the deleted-file prune: the prune ran and stopped rather
@@ -134,9 +133,9 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
     )
 
     with timed(ctx.timings, "persist.sweeps"):
-        # File-keyed pages among these may carry embeddings, hence both lists.
-        hygiene = await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
-        ctx.swept_page_ids = list(hygiene)
+        ctx.swept_page_ids = list(
+            await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
+        )
         # Same reasoning as the retirement sweep above: this path never
         # regenerates a cycle page, so asking the rebuilt graph whether the
         # cycle still exists is the only way a fixed cycle's page can ever be
@@ -148,7 +147,6 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
         ctx.swept_page_ids += await sweep_absent_symbol_spotlights(
             ctx.session, ctx.repo_id, ctx.graph_builder
         )
-        # Unlike the pages above, these may carry embeddings.
         deselected = await sweep_deselected_pages(
             ctx.session,
             ctx.repo_id,
@@ -162,7 +160,12 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
             ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files
         )
         ctx.swept_page_ids += deselected
-        ctx.deselected_page_ids = hygiene + deselected
+        if ctx.parsed_files:
+            from repowise.core.pipeline.persist.tombstones import tombstone_case_alias_pages
+
+            ctx.tombstoned_page_ids += await tombstone_case_alias_pages(
+                ctx.session, ctx.repo_id, Path(ctx.repo_path), ctx.parsed_files
+            )
 
 
 def _generation_config(repo_path: Any) -> Any:
@@ -905,7 +908,7 @@ async def _write(ctx: IncrementalPersist) -> None:
         # Decision records the scope purge deleted leave the store with them.
         ctx.vector_cleanup_ids = (
             set(ctx.tombstoned_page_ids)
-            | set(ctx.deselected_page_ids)
+            | set(ctx.swept_page_ids)
             | cleanup_debt["vectors"]
             | deleted_decisions
         )

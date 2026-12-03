@@ -72,6 +72,10 @@ class ScopedGenerationResult:
     #: covered. Reported so an update can say it removed a duplicate rather
     #: than doing it silently.
     swept_page_ids: list[str] = field(default_factory=list)
+    completed_page_ids: tuple[str, ...] = ()
+    failed_page_ids: tuple[str, ...] = ()
+    skipped_page_ids: tuple[str, ...] = ()
+    skip_reasons: dict[str, str] = field(default_factory=dict)
 
 
 def load_kg_context(repo_path: Path) -> Any:
@@ -242,6 +246,7 @@ async def execute_scoped_generation(
         # page re-bills; generation itself must not fail over the cache.
         prior_pages = {}
 
+    job_checkpoint_out: dict[str, Any] = {}
     generated_pages = await run_generation(
         repo_path=repo_path,
         parsed_files=rehydrated.parsed_files,
@@ -258,6 +263,7 @@ async def execute_scoped_generation(
         generation_config=generation_config,
         only_page_ids=plan.generate_ids,
         prior_pages=prior_pages,
+        job_checkpoint_out=job_checkpoint_out,
     )
     if cost_tracker is not None:
         await cost_tracker.flush()
@@ -291,7 +297,9 @@ async def execute_scoped_generation(
         swept_page_ids += await sweep_unyielded_module_pages(
             session,
             repo_id,
-            plan.generate_ids,
+            set(plan.retired_page_ids)
+            if rehydrated.deps.current_generation_ids is not None
+            else plan.generate_ids,
             rehydrated.deps.module_page_of,
             {p.page_id for p in generated_pages},
         )
@@ -345,8 +353,29 @@ async def execute_scoped_generation(
         except Exception as exc:
             logger.debug("fts_index_skipped", error=str(exc))
 
+    checkpoint = job_checkpoint_out.get("checkpoint")
+    if checkpoint is None:
+        from repowise.core.generation.models import STUB_FALLBACK_ERROR
+
+        generated_ids = {p.page_id for p in generated_pages}
+        failed_page_ids = tuple(
+            p.page_id for p in generated_pages if STUB_FALLBACK_ERROR in (p.metadata or {})
+        )
+        completed_page_ids = tuple(sorted(generated_ids - set(failed_page_ids)))
+        skipped_page_ids = tuple(sorted(set(plan.generate_ids) - generated_ids))
+        skip_reasons = {pid: "not_emitted_by_current_selection" for pid in skipped_page_ids}
+    else:
+        completed_page_ids = tuple(checkpoint.completed_page_ids)
+        failed_page_ids = tuple(checkpoint.failed_page_ids)
+        skipped_page_ids = tuple(checkpoint.skipped_page_ids)
+        skip_reasons = dict(checkpoint.skip_reasons)
+
     return ScopedGenerationResult(
         generated_pages=generated_pages,
         marked_stale=marked_stale,
         swept_page_ids=swept_page_ids,
+        completed_page_ids=completed_page_ids,
+        failed_page_ids=failed_page_ids,
+        skipped_page_ids=skipped_page_ids,
+        skip_reasons=skip_reasons,
     )

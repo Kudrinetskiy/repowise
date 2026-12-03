@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from pathlib import Path as _DoctorPath
 from typing import NamedTuple
 
@@ -116,6 +115,7 @@ async def _other_repository_ids(session: object, repo_id: str) -> set[str]:
 class _SqlSide(NamedTuple):
     """The SQL ids each store is compared against."""
 
+    raw_page_count: int
     sql_ids: set[str]
     vector_sql_ids: set[str]
     indexable_ids: set[str]
@@ -128,6 +128,7 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     from repowise.core.persistence.information_floor import meets_information_floor
 
     pages = await _all_pages_for_reconciliation(session, repo_id)
+    raw_page_count = len(pages)
     # A tombstone (its file is gone) is taken out of both indexes by update,
     # so it is never missing, and a store row still holding one is an orphan
     # `--repair` deletes. Counting it as live sent `--repair` to re-index and
@@ -173,6 +174,7 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # this is the vector side only, and only MISSING.
     stub_ids = {p.id for p in pages if _is_stub_fallback_row(p)}
     return _SqlSide(
+        raw_page_count,
         sql_ids,
         vector_sql_ids,
         indexable_ids,
@@ -341,67 +343,48 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
     return rows
 
 
-async def _decision_aware_drift(
-    session, repo_path: _DoctorPath, result: dict, vector_store, *, repo=None
-):
-    """Recompute the coordinator's drift with decisions counted on the SQL side.
-
-    The vector store also holds decision embeddings ("decision:<id>"), so
-    without this every decision reads as drift. Only decisions that actually
-    have a vector count: one can legitimately be unembedded, and counting it
-    would bias drift positive (SQL > Vector) forever.
-    """
-    from repowise.core.persistence import get_repository_by_path
-
-    if repo is None:
-        repo = await get_repository_by_path(session, str(repo_path))
-    if repo is None:
-        return
-    dec_ids = await _decision_vector_ids(session, repo.id)
-    decision_count = len(dec_ids) if vector_store is not None else 0
-    if vector_store is not None:
-        with contextlib.suppress(Exception):
-            store_ids = await vector_store.list_page_ids()
-            decision_count = len(dec_ids & store_ids)
-    sql_pages = result.get("sql_pages")
-    vector_count = result.get("vector_count")
-    if sql_pages is not None:
-        adjusted_sql = sql_pages + decision_count
-        result["sql_pages"] = adjusted_sql
-        if vector_count is not None and vector_count != -1:
-            result["drift"] = abs(adjusted_sql - vector_count) / max(adjusted_sql, 1)
-
-
-async def _coordinator_health(
-    repo_path: _DoctorPath, repowise_dir: _DoctorPath, *, empty_vector_store: bool = False
-) -> dict:
+async def _coordinator_health(repo_path: _DoctorPath, repowise_dir: _DoctorPath) -> dict:
+    """Compare eligible vector IDs, not totals that can hide substitutions."""
     from repowise.core.persistence import get_repository_by_path, get_session
-    from repowise.core.persistence.coordinator import AtomicStorageCoordinator
-    from repowise.core.persistence.vector_store import NumpyVectorStore
-    from repowise.core.providers.embedding.base import MockEmbedder
 
     engine, sf = await open_store(repo_path)
-    vector_store = None
+    try:
+        async with get_session(sf) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                raise RuntimeError("repository not found in SQL")
+            sql = await _sql_side(session, repo_path, repo.id)
+    finally:
+        await engine.dispose()
+
     store_dir = repowise_dir / VECTORS_DIRNAME
-    if _store_present(store_dir):
-        with contextlib.suppress(Exception):
-            vector_store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
+    store_present = _store_present(store_dir)
+    store_ids, error = await _vector_ids(store_dir)
+    if error is not None:
+        raise RuntimeError(error)
+    semantic_off = not store_present and not _real_embedder_configured(repo_path)
+    if semantic_off:
+        return {
+            "sql_pages": sql.raw_page_count,
+            "vector_count": None,
+            "drift": None,
+            "semantic_off": True,
+        }
 
-    async with get_session(sf) as session:
-        repo = await get_repository_by_path(session, str(repo_path))
-        coord = AtomicStorageCoordinator(session, graph_builder=None, vector_store=vector_store)
-        result = await coord.health_check(repository_id=repo.id if repo is not None else None)
-        if vector_store is None and empty_vector_store:
-            # A real embedder is configured and indexable pages exist, so a
-            # missing directory holds 0 vectors rather than an unknown count.
-            result["vector_count"] = 0
-        await _decision_aware_drift(session, repo_path, result, vector_store, repo=repo)
-
-    if vector_store is not None:
-        with contextlib.suppress(Exception):
-            await vector_store.close()
-    await engine.dispose()
-    return result
+    owned_store_ids = store_ids - sql.other_repository_ids
+    # Optional vectors, including decisions, count only when already present.
+    expected_ids = sql.vector_indexable_ids | (sql.vector_sql_ids & owned_store_ids)
+    missing = expected_ids - owned_store_ids
+    orphaned = owned_store_ids - sql.vector_sql_ids
+    return {
+        "sql_pages": sql.raw_page_count,
+        "eligible_sql_count": len(expected_ids),
+        "vector_count": len(owned_store_ids),
+        "missing_vector_count": len(missing),
+        "orphaned_vector_count": len(orphaned),
+        "vector_store_empty": not store_ids,
+        "drift": (len(missing) + len(orphaned)) / max(len(expected_ids), 1),
+    }
 
 
 def _drift_color(drift: float | None) -> str:
@@ -417,13 +400,7 @@ def _drift_color(drift: float | None) -> str:
 def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
     """Sets ``ctx.coord_drift_color``/``pct``, which the table highlights."""
     try:
-        result = run_async(
-            _coordinator_health(
-                ctx.repo_path,
-                ctx.repowise_dir,
-                empty_vector_store=ctx.drift.vector_store_empty,
-            )
-        )
+        result = run_async(_coordinator_health(ctx.repo_path, ctx.repowise_dir))
         sql_pages = result.get("sql_pages")
         vector_count = result.get("vector_count")
         drift = result.get("drift")
@@ -433,14 +410,27 @@ def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
         vec_display = (
             str(vector_count) if vector_count != -1 and vector_count is not None else "unknown"
         )
-        detail = f"SQL={sql_pages}, Vector={vec_display}, Drift={drift_pct}"
-        ok = drift is None or drift < 0.05
+        eligible = result.get("eligible_sql_count", "unknown")
+        detail = (
+            f"Eligible SQL={eligible}, Vector={vec_display}, "
+            f"Drift={drift_pct} (raw SQL pages={sql_pages})"
+        )
+        if drift:
+            detail += (
+                f" · {result['missing_vector_count']} missing, "
+                f"{result['orphaned_vector_count']} orphaned"
+            )
+        semantic_off = result.get("semantic_off", False)
+        if semantic_off:
+            detail += " · semantic search off (mock); vector index not initialized"
+        ok = drift == 0.0 or semantic_off
         row = _check(
             "Coordinator drift",
             ok,
             detail,
             check_id="coordinator-drift",
-            fix="repowise reindex" if not ok and ctx.drift.vector_store_empty else None,
+            warn=semantic_off,
+            fix="repowise reindex" if not ok and result.get("vector_store_empty") else None,
         )
         ctx.coord_drift_color = drift_color
         ctx.coord_drift_pct = drift_pct
@@ -448,10 +438,9 @@ def _coordinator_row(ctx: CheckContext) -> DoctorCheck:
     except Exception as exc:
         return _check(
             "Coordinator drift",
-            True,
+            False,
             f"Could not check: {exc}",
             check_id="coordinator-drift",
-            warn=True,
         )
 
 

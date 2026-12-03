@@ -206,7 +206,8 @@ def test_healthy_store_rows_and_order(env, tmp_path) -> None:
     assert got["Runtime evidence"] == (True, "none stored; run repowise evidence setup")
     assert got["SQL ↔ Vector Store"] == (True, "in sync")
     assert got["SQL ↔ FTS Index"] == (True, "in sync")
-    assert got["Coordinator drift"] == (True, "SQL=1, Vector=1, Drift=0.0%")
+    assert got["Coordinator drift"][0] is True
+    assert "Drift=0.0%" in got["Coordinator drift"][1]
     assert got["Hosted account"][1].startswith("Not signed in")
     # JSON format prints nothing; the table and advisories are table-only.
     assert env["printed"] == []
@@ -331,8 +332,24 @@ def test_drift_rows_and_coordinator(env, tmp_path) -> None:
     assert got["Database"] == (True, "2 pages")
     assert got["SQL ↔ Vector Store"] == (False, "1 missing, 1 orphaned")
     assert got["SQL ↔ FTS Index"] == (False, "1 missing, 1 orphaned")
-    # Same count on both sides: the coordinator reads 0% drift.
-    assert got["Coordinator drift"] == (True, "SQL=2, Vector=2, Drift=0.0%")
+    # Equal counts do not conceal a missing ID replaced by an orphan.
+    assert got["Coordinator drift"][0] is False
+    assert "1 missing, 1 orphaned" in got["Coordinator drift"][1]
+
+
+def test_coordinator_does_not_pass_small_real_vector_loss(env, tmp_path) -> None:
+    ids = tuple(f"file_page:f{i}.py" for i in range(21))
+    repo = asyncio.run(
+        _build(
+            tmp_path,
+            pages=tuple((pid, pid.split(":")[1], pid) for pid in ids),
+            fts=ids,
+            vectors=ids[:-1],
+        )
+    )
+    got = _by_name(_rows(repo))
+    assert got["SQL ↔ Vector Store"] == (False, "1 missing, 0 orphaned")
+    assert got["Coordinator drift"][0] is False
 
 
 def test_stale_pages_row(env, monkeypatch, tmp_path) -> None:
@@ -580,7 +597,7 @@ def test_coordinator_drift_is_colored_in_table(env, monkeypatch, tmp_path) -> No
     )
     repo_checks._run_repo_checks(repo, repair=False)
     coord = next(r for r in rows if r[0] == "Coordinator drift")
-    assert coord[2] == "SQL=2, Vector=1, Drift=[red]50.0%[/red]"
+    assert "Drift=[red]50.0%[/red]" in coord[2]
 
 
 def test_coordinator_drift_ignores_other_repos_in_shared_db(env, tmp_path) -> None:

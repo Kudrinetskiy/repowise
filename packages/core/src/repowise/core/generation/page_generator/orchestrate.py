@@ -112,6 +112,7 @@ class _GenerationRun:
         on_warning: Callable[[str], None] | None = None,
         persisted_page_ids: set[str] | None = None,
         on_embed: Callable[[int, bool], None] | None = None,
+        job_checkpoint_out: dict[str, Any] | None = None,
     ) -> None:
         self.gen = gen
         self.config = gen._config
@@ -141,6 +142,8 @@ class _GenerationRun:
         self.repo_structure = repo_structure
         self.repo_name = repo_name
         self.job_system = job_system
+        self.job_checkpoint_out = job_checkpoint_out
+        self.planned_page_ids: set[str] = set()
         self.on_page_done = on_page_done
         # Fired with the full GeneratedPage the instant it completes (in
         # addition to on_page_done, which only gets the page_type). Lets a
@@ -249,12 +252,6 @@ class _GenerationRun:
             self._flow_plans = plans_for_index(self.graph_builder, self.parsed_files)
         return self._flow_plans
 
-    def _flow_page_count(self) -> int:
-        """Flow pages this run will emit; none on a file-pages-only update."""
-        if getattr(self.config, "file_pages_only", False):
-            return 0
-        return sum(1 for plan in self.flow_plans() if self._emit(plan.page_id))
-
     def _setup_job(self) -> None:
         """Create the resume job and, on resume, seed completed page ids."""
         if self.job_system is None:
@@ -314,27 +311,8 @@ class _GenerationRun:
 
     async def _compute_selection(self) -> None:
         """Run the selection subsystem and derive the level allow-sets."""
-        code_files = [p for p in self.parsed_files if is_code_file(p)]
-
-        from ..selection.selector import near_clone_paths
-
-        # Near-clone dedupe runs before scoring so clone losers never consume
-        # scoring budget. Entry points are never dropped.
-        parsed_files_for_selection = self.parsed_files
-        with timed(self.timings, "generation.setup.near_clones"):
-            drop_paths = near_clone_paths(
-                code_files,
-                self.pagerank,
-                enabled=getattr(self.config, "dedupe_near_clones", True),
-            )
-        if drop_paths:
-            log.info("page_selection.clone_dedupe", dropped=len(drop_paths))
-            code_files = [p for p in code_files if p.file_info.path not in drop_paths]
-            parsed_files_for_selection = [
-                p for p in self.parsed_files if p.file_info.path not in drop_paths
-            ]
-
         from ..selection import SelectionInputs, select_pages
+        from ..selection.selector import _is_document_file
 
         with timed(self.timings, "generation.setup.selection"):
             try:
@@ -344,30 +322,53 @@ class _GenerationRun:
 
             kg_scores = _compute_kg_file_scores(self.kg_ctx)
 
-            selection = select_pages(
-                SelectionInputs(
-                    parsed_files=parsed_files_for_selection,
-                    pagerank=self.pagerank,
-                    betweenness=self.betweenness,
-                    community=self.community,
-                    community_info=community_info_map,
-                    sccs=list(self.sccs),
-                    git_meta_map=self.git_meta_map,
-                    config=self.config,
-                    kg_file_scores=kg_scores or None,
-                    # Curated wiki modules: prefer the in-memory pipeline
-                    # result (fresh); the artifact file is absent on first init
-                    # and one run stale on update. Read only for the file ->
-                    # layer map that steers concept grouping, so absence costs
-                    # taste and never coverage.
-                    kg_modules=self.kg_modules or self.kg_ctx.get_modules() or None,
-                    symbol_uses=self.graph_builder.symbol_uses(),
-                )
-            )
+        selection = select_pages(
+            SelectionInputs(
+                parsed_files=self.parsed_files,
+                pagerank=self.pagerank,
+                betweenness=self.betweenness,
+                community=self.community,
+                community_info=community_info_map,
+                sccs=list(self.sccs),
+                git_meta_map=self.git_meta_map,
+                config=self.config,
+                kg_file_scores=kg_scores or None,
+                # Curated wiki modules: prefer the in-memory pipeline
+                # result (fresh); the artifact file is absent on first init
+                # and one run stale on update. Read only for the file ->
+                # layer map that steers concept grouping, so absence costs
+                # taste and never coverage.
+                kg_modules=self.kg_modules or self.kg_ctx.get_modules() or None,
+                symbol_uses=self.graph_builder.symbol_uses(),
+            ),
+            timings=self.timings,
+        )
 
         self.selection = selection
         self.gen.selection = selection
         self.sel_file_paths = set(selection.file_page_paths)
+        # A scoped repair can explicitly request an existing file page even
+        # if the current selection would drop it as a near clone or by cap.
+        explicit_paths = {
+            p.file_info.path
+            for p in self.parsed_files
+            if self.only_page_ids is not None
+            and compute_page_id("file_page", p.file_info.path) in self.only_page_ids
+            and (is_code_file(p) or _is_document_file(p))
+        }
+        self.sel_file_paths.update(explicit_paths)
+        code_files = [
+            p
+            for p in self.parsed_files
+            if (
+                is_code_file(p)
+                and (
+                    p.file_info.path not in selection.dropped_near_clone_paths
+                    or p.file_info.path in explicit_paths
+                )
+            )
+            or (_is_document_file(p) and p.file_info.path in self.sel_file_paths)
+        ]
         self.sel_api_paths = set(selection.api_contract_paths)
         self.sel_infra_paths = set(selection.infra_paths)
         self.sel_module_groups = list(selection.module_groups)
@@ -520,63 +521,34 @@ class _GenerationRun:
         )
 
     def _announce_total(self) -> None:
-        # A scoped run emits exactly the requested-and-not-yet-done ids, so the
-        # selection-derived estimate below would badly over-count. The set is
-        # still an upper bound (a page may gate-skip at build time), matching
-        # the contract the caller reconciles against the real completed count.
+        from ..scope import selection_page_ids
+
+        file_pages_only = getattr(self.config, "file_pages_only", False)
         if self.only_page_ids is not None:
-            remaining_ids = self.only_page_ids - self.completed_ids
-            remaining = len(remaining_ids)
-            free_remaining = _count_free_ids(remaining_ids)
-            if self.on_total_known is not None:
-                self.on_total_known(free_remaining)
-            _announce_paid(self.on_subphase, remaining - free_remaining)
-            if self.job_system is not None and self.job_id is not None:
-                self.job_system.start_job(self.job_id, remaining)
-            return
+            planned = set(self.only_page_ids)
+        else:
+            planned = selection_page_ids(self.selection, self.repo_name)
+            if not file_pages_only:
+                planned.update(plan.page_id for plan in self.flow_plans())
+                if getattr(self.config, "enable_onboarding", True):
+                    from .. import onboarding
 
-        counts = self.selection.counts()
-        # Level-8 onboarding pages (the non-promoted slots) also emit, and
-        # were previously omitted here, which made the progress total read
-        # lower than the pages actually generated (issue #922: "43 of 41").
-        # Counted in full like every other category above; the completed-id
-        # subtraction below nets out any already-generated slot on resume.
-        # This is still an upper bound: a slot may gate-skip at generation
-        # time (build_context -> None), so the caller reconciles the bar to
-        # the real completed count when generation finishes.
-        onboarding_page_count = 0
-        if getattr(self.config, "enable_onboarding", True):
-            from .. import onboarding as _onboarding
-
-            onboarding_page_count = len(_onboarding.iter_specs())
-        estimated_total = (
-            counts["api_contract"]
-            + counts["symbol_spotlight"]
-            + counts["file_page"]
-            + counts["scc_page"]
-            + counts["module_page"]
-            + int(self.selection.emit_repo_overview)
-            + counts["infra_page"]
-            + onboarding_page_count
-            + self._flow_page_count()
-        )
-        # Split the total across the two progress bars. One bar counting both
-        # tiers reads as frozen: the free levels run first, so it reaches ~97%
-        # in minutes and then crawls for the rest of the run while the ~95
-        # model-backed pages finish. The paid count is the remainder rather
-        # than a second sum, so the two always add back to the total this
-        # already reported and the job system still books the whole run.
-        free_total = sum(counts.get(page_type, 0) for page_type in _free_page_types())
-        done_free = _count_free_ids(self.completed_ids)
-        remaining_free = max(0, free_total - done_free)
-        remaining_paid = max(
-            0, (estimated_total - free_total) - (len(self.completed_ids) - done_free)
-        )
+                    planned.update(
+                        compute_page_id("onboarding", onboarding.target_path(spec.slot))
+                        for spec in onboarding.iter_specs()
+                    )
+        if file_pages_only:
+            planned = {
+                pid for pid in planned
+                if pid.split(":", 1)[0] in {"file_page", "symbol_spotlight", "api_contract"}
+            }
+        self.planned_page_ids = planned - self.completed_ids
+        remaining_free = _count_free_ids(self.planned_page_ids)
         if self.on_total_known is not None:
             self.on_total_known(remaining_free)
-        _announce_paid(self.on_subphase, remaining_paid)
+        _announce_paid(self.on_subphase, len(self.planned_page_ids) - remaining_free)
         if self.job_system is not None and self.job_id is not None:
-            self.job_system.start_job(self.job_id, estimated_total)
+            self.job_system.start_job(self.job_id, len(self.planned_page_ids))
 
     def _file_import_edges(self) -> list[tuple[str, str]]:
         """``(src, dst)`` import edges between file nodes (src imports dst).
@@ -751,6 +723,8 @@ class _GenerationRun:
                                 item = _embed_item(result)
                                 if item is not None:
                                     embed_items.append(item)
+                        elif result is None:
+                            self._record_skip(page_id, "runtime_gate")
                         return result
                     except Exception as exc:
                         if self.job_system is not None and self.job_id is not None:
@@ -788,24 +762,48 @@ class _GenerationRun:
                     if self.on_embed is not None:
                         self.on_embed(len(embed_items), False)
                     with timed(self.timings, "generation.embed"):
+                        from ...persistence.vector_store import BatchEmbeddingError
+
+                        failed_items = []
+                        failure: Exception | None = None
                         try:
                             await self.vector_store.embed_batch(embed_items)
+                        except BatchEmbeddingError as exc:
+                            # The store reports exactly which chunks did not
+                            # commit. Retry only those, at most once.
+                            failed_items = list(exc.failed_items)
+                            try:
+                                await self.vector_store.embed_batch(failed_items)
+                            except BatchEmbeddingError as retry_error:
+                                failed_items = list(retry_error.failed_items)
+                                failure = retry_error
+                            except Exception as retry_error:
+                                failure = retry_error
+                            else:
+                                failed_items = []
+                        except Exception as exc:
+                            # No receipt to tell us which chunks committed.
+                            failed_items = embed_items
+                            failure = exc
+                        if failure is None or not failed_items:
                             if self.on_embed is not None:
                                 self.on_embed(len(embed_items), True)
-                        except Exception as e:
-                            self.gen.embed_failed_pages += len(embed_items)
+                        else:
+                            failed_ids = [item[0] for item in failed_items]
+                            self.gen.embed_failed_pages += len(failed_ids)
                             log.warning(
                                 "rag.embed_batch_failed",
                                 level=level,
-                                count=len(embed_items),
-                                error=str(e),
-                                hint="semantic search will miss these pages; run `repowise reindex` to repair",
+                                count=len(failed_ids),
+                                page_ids=failed_ids,
+                                error=str(failure),
+                                hint="retry the failed operation after the embedding service recovers",
                             )
                             if self.on_warning is not None:
                                 self.on_warning(
-                                    f"Embedding failed for {len(embed_items)} page(s) "
-                                    f"({type(e).__name__}: {e}) — semantic search will "
-                                    "miss them; run `repowise reindex` to repair."
+                                    f"Embedding failed for {len(failed_ids)} page(s) "
+                                    f"({type(failure).__name__}: {failure}) — semantic search is "
+                                    f"incomplete for IDs {failed_ids}; retry after recovery."
                                 )
                 pages = [r for r in results if isinstance(r, GeneratedPage)]
                 with timed(self.timings, "generation.checkpoint"):
@@ -1044,7 +1042,17 @@ class _GenerationRun:
                     log.debug("kg_enrichment.failed", error=str(exc))
 
             if self.job_system is not None and self.job_id is not None:
+                self._reconcile_job_outcomes()
                 self.job_system.complete_job(self.job_id)
+                if self.job_checkpoint_out is not None:
+                    cp = self.job_system.get_checkpoint(self.job_id)
+                    self.job_checkpoint_out.update(
+                        checkpoint=cp,
+                        completed_page_ids=list(cp.completed_page_ids),
+                        failed_page_ids=list(cp.failed_page_ids),
+                        skipped_page_ids=list(cp.skipped_page_ids),
+                        skip_reasons=dict(cp.skip_reasons),
+                    )
 
             log.info(
                 "Generation complete",
@@ -1053,6 +1061,22 @@ class _GenerationRun:
                 model=self.gen._provider.model_name,
             )
             return all_pages
+
+    def _record_skip(self, page_id: str, reason: str) -> None:
+        if self.job_system is not None and self.job_id is not None:
+            self.job_system.skip_page(self.job_id, page_id, reason)
+
+    def _reconcile_job_outcomes(self) -> None:
+        if self.job_system is None or self.job_id is None:
+            return
+        checkpoint = self.job_system.get_checkpoint(self.job_id)
+        accounted = (
+            set(checkpoint.completed_page_ids)
+            | set(checkpoint.failed_page_ids)
+            | set(checkpoint.skipped_page_ids)
+        )
+        for page_id in sorted(self.planned_page_ids - accounted):
+            self.job_system.skip_page(self.job_id, page_id, "not_emitted_by_current_selection")
 
 
 # How each structurally-keyed type derives its identity. Member-keyed types

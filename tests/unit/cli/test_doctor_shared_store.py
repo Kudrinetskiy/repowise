@@ -128,3 +128,4 @@ def test_repair_keeps_entries_another_repository_owns(tmp_path: Path) -> None:
     rows = _rows(repo_path)
     assert rows["SQL ↔ FTS Index"] == (True, "in sync")
     assert rows["SQL ↔ Vector Store"] == (True, f"in sync · {shared_note}")
+    assert rows["Coordinator drift"][0] is True

@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from repowise.core.generation.cascade import PageDependencies
 from repowise.core.generation.models import GeneratedPage
 from repowise.core.persistence import (
     create_engine,
@@ -92,7 +93,7 @@ async def _minimal_rehydrated():
             )
         ],
         kg_ctx=SimpleNamespace(available=False),
-        deps=SimpleNamespace(module_page_of={}),
+        deps=PageDependencies(),
         repo_name="demo",
     )
 

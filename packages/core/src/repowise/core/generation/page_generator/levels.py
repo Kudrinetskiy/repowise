@@ -74,6 +74,23 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         if sym is not None:
             top_symbols.append((sym, pf))
 
+    if getattr(run.config, "deterministic", False) and not run.resume and run.persisted_page_ids:
+        # Refresh existing template spotlights below the ranking cut, but
+        # never create one unless selection picked it or its ID already exists.
+        existing = run.persisted_page_ids
+        if run.only_page_ids is not None:
+            existing = existing & run.only_page_ids
+        seen = {
+            compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{sym.name}")
+            for sym, pf in top_symbols
+        }
+        for pf in parsed_by_path.values():
+            for sym in pf.symbols:
+                page_id = compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{sym.name}")
+                if page_id in existing and page_id not in seen:
+                    top_symbols.append((sym, pf))
+                    seen.add(page_id)
+
     level1 = [
         (
             compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{sym.name}"),
@@ -442,6 +459,9 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
     flows = _execution_flows(run.graph_builder)
     heads = _heads(run.sel_module_groups)
     for mg in run.sel_module_groups if groups is None else groups:
+        page_id = compute_page_id("module_page", mg.key)
+        if not run._emit(page_id):
+            continue
         material = _group_material(mg)
         fcs = [run.file_page_contexts[fp] for fp in material if fp in run.file_page_contexts]
         if not fcs:
@@ -454,14 +474,13 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
                 target_path=mg.key,
                 members=len(material),
             )
-            continue
-        page_id = compute_page_id("module_page", mg.key)
-        if not run._emit(page_id):
+            run._record_skip(page_id, "no_file_contexts")
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
         if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
+            run._record_skip(page_id, "empty_module")
             continue
         coros.append(
             (

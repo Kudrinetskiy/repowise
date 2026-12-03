@@ -18,6 +18,7 @@ import structlog
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from repowise.core.ingestion.package_roots import package_manifest_names, package_roots_from_paths
 from repowise.core.ingestion.symbol_use import NO_SYMBOL_USE, SymbolUse
+from repowise.core.pipeline.phase_timing import timed
 
 from ..api_contract_detector import detect_code_api_contracts
 from ..concept_tree.grouping import ConceptGroup, group_files
@@ -30,6 +31,7 @@ from ..concept_tree.naming import (
     disambiguate_titles,
 )
 from ..models import compute_page_id, member_structural_key, scc_page_slug
+from ..near_clones import select_clone_representatives
 from ..page_generator.helpers import _is_infra_file
 from .scoring import (
     is_test_spec,
@@ -155,6 +157,7 @@ class Selection:
     effective_file_page_cap: int | None = None
     # ``(glob, documented, eligible)`` per folder-coverage rule (issue #633).
     folder_coverage: list[tuple[str, int, int]] = field(default_factory=list)
+    dropped_near_clone_paths: set[str] = field(default_factory=set)
 
     def counts(self) -> dict[str, int]:
         """Per-page-type counts of the pages this run will emit.
@@ -218,6 +221,15 @@ class SelectionInputs:
 def _is_code_file(parsed: Any) -> bool:
     fi = parsed.file_info
     return not fi.is_api_contract and not _is_infra_file(parsed) and fi.language in _CODE_LANGUAGES
+
+
+def _is_document_file(parsed: Any) -> bool:
+    fi = parsed.file_info
+    return not fi.is_api_contract and not _is_infra_file(parsed) and fi.language == "markdown"
+
+
+def _is_file_page_candidate(parsed: Any) -> bool:
+    return _is_code_file(parsed) or _is_document_file(parsed)
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +296,7 @@ def count_documentable_files(parsed_files: list[Any]) -> int:
     nothing about. Exists so a caller can report what the volume policy is about
     to do before generation starts, in the same terms the policy uses.
     """
-    return sum(1 for p in parsed_files if _is_code_file(p) and _passes_importance_floor(p))
+    return sum(1 for p in parsed_files if _is_file_page_candidate(p) and _passes_importance_floor(p))
 
 
 def count_eligible_file_pages(
@@ -314,18 +326,21 @@ def file_page_eligible(parsed: Any, *, is_hotspot: bool) -> bool:
     the file alone would still give it a page.
     """
     return (
-        _is_code_file(parsed)
+        _is_file_page_candidate(parsed)
         and _passes_importance_floor(parsed)
         # Graph metrics only add to a positive score.
-        and score_file(
-            parsed,
-            pagerank=0.0,
-            betweenness=0.0,
-            max_pagerank=0.0,
-            max_betweenness=0.0,
-            is_hotspot=is_hotspot,
+        and (
+            _is_document_file(parsed)
+            or score_file(
+                parsed,
+                pagerank=0.0,
+                betweenness=0.0,
+                max_pagerank=0.0,
+                max_betweenness=0.0,
+                is_hotspot=is_hotspot,
+            )
+            > 0.0
         )
-        > 0.0
     )
 
 
@@ -339,9 +354,7 @@ def near_clone_paths(
     """
     if not enabled:
         return set()
-    from ..page_generator.helpers import _select_clone_representatives
-
-    return _select_clone_representatives([p for p in parsed_files if _is_code_file(p)], pagerank)
+    return select_clone_representatives([p for p in parsed_files if _is_code_file(p)], pagerank)
 
 
 def eligible_file_page_paths(
@@ -391,10 +404,10 @@ def _passes_importance_floor(parsed: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _score_code_files(
+def _score_file_pages(
     inputs: SelectionInputs,
 ) -> list[tuple[float, str]]:
-    """Return ``[(score, file_path), ...]`` for code files, descending, uncapped.
+    """Return ``[(score, file_path), ...]`` for candidate files, descending, uncapped.
 
     The folder-coverage pins (issue #633) need the *whole* code-file set under
     a glob — files that score below the global cutoff must still be pinnable —
@@ -411,20 +424,24 @@ def _score_code_files(
 
     scored: list[tuple[float, str]] = []
     for p in inputs.parsed_files:
-        if not _is_code_file(p):
+        if not _is_file_page_candidate(p):
             continue
         if not _passes_importance_floor(p):
             continue
         path = p.file_info.path
         is_hotspot = bool(git.get(path, {}).get("is_hotspot", False))
-        s = score_file(
-            p,
-            pagerank=inputs.pagerank.get(path, 0.0),
-            betweenness=inputs.betweenness.get(path, 0.0),
-            max_pagerank=max_pr,
-            max_betweenness=max_bet,
-            is_hotspot=is_hotspot,
-            kg_bonus=kg_scores.get(path, 0.0),
+        s = (
+            0.01 + min(max(p.file_info.size_bytes, 0), 100_000) / 100_000
+            if _is_document_file(p)
+            else score_file(
+                p,
+                pagerank=inputs.pagerank.get(path, 0.0),
+                betweenness=inputs.betweenness.get(path, 0.0),
+                max_pagerank=max_pr,
+                max_betweenness=max_bet,
+                is_hotspot=is_hotspot,
+                kg_bonus=kg_scores.get(path, 0.0),
+            )
         )
         if s > 0.0:
             scored.append((s, path))
@@ -443,7 +460,7 @@ def _build_file_candidates(
     the cap and the folder-coverage pins slice the same list.
     """
     if scored is None:
-        scored = _score_code_files(inputs)
+        scored = _score_file_pages(inputs)
     # Three states, because "how many file pages" has three real answers.
     #
     #   unset (None) -> the volume policy decides: untouched below the automatic
@@ -968,7 +985,7 @@ def _build_scc_candidates(
 # ---------------------------------------------------------------------------
 
 
-def select_pages(inputs: SelectionInputs) -> Selection:
+def select_pages(inputs: SelectionInputs, *, timings: Any | None = None) -> Selection:
     """Return the allow-set of pages to generate for one run.
 
     One path, whatever the caller. Every page type below the concept tree is
@@ -991,8 +1008,25 @@ def select_pages(inputs: SelectionInputs) -> Selection:
     same api_contract and file_page split, including init, generate and
     restyle, which do not run the pipeline's generation phase.
     """
-    detect_code_api_contracts(inputs.parsed_files)
-    scored_files = _score_code_files(inputs)
+    with timed(timings, "generation.setup.near_clones"):
+        detect_code_api_contracts(inputs.parsed_files)
+        dropped = near_clone_paths(
+            inputs.parsed_files,
+            inputs.pagerank,
+            enabled=getattr(inputs.config, "dedupe_near_clones", True),
+        )
+        if dropped:
+            log.info("page_selection.clone_dedupe", dropped=len(dropped))
+            inputs = replace(
+                inputs,
+                parsed_files=[p for p in inputs.parsed_files if p.file_info.path not in dropped],
+            )
+    with timed(timings, "generation.setup.selection"):
+        return _select_pages(inputs, dropped)
+
+
+def _select_pages(inputs: SelectionInputs, dropped: set[str]) -> Selection:
+    scored_files = _score_file_pages(inputs)
     files, eligible_file_pages, effective_file_page_cap = _build_file_candidates(
         inputs, scored=scored_files
     )
@@ -1012,10 +1046,14 @@ def select_pages(inputs: SelectionInputs) -> Selection:
     # displaces a global pick. Mirrors how tour landmarks force-include
     # entry points; these are user-supplied globs instead. Uses the *uncapped*
     # ranking so files below the global cutoff are pinnable.
-    pinned = _folder_coverage_pins(inputs, scored_files)
+    coverage_scores = scored_files
+    if _folder_rules(inputs):
+        code_paths = {p.file_info.path for p in inputs.parsed_files if _is_code_file(p)}
+        coverage_scores = [item for item in scored_files if item[1] in code_paths]
+    pinned = _folder_coverage_pins(inputs, coverage_scores)
     if pinned:
         selected_paths = list(dict.fromkeys(selected_paths + pinned))
-    folder_coverage = _folder_coverage_report(inputs, scored_files, selected_paths)
+    folder_coverage = _folder_coverage_report(inputs, coverage_scores, selected_paths)
 
     sel = Selection(
         file_page_paths=selected_paths,
@@ -1031,6 +1069,7 @@ def select_pages(inputs: SelectionInputs) -> Selection:
         eligible_file_pages=eligible_file_pages,
         effective_file_page_cap=effective_file_page_cap,
         folder_coverage=folder_coverage,
+        dropped_near_clone_paths=dropped,
     )
     log.info("page_selection.complete", counts=sel.counts(), folder_coverage=folder_coverage)
     return sel

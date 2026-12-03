@@ -52,6 +52,7 @@ class PageDependencies:
     # Flow pages whose traced steps live in the file: an edit to any step's
     # source makes the walkthrough describe code that has moved.
     flow_pages_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    current_generation_ids: frozenset[str] | None = None
 
     def containers_of(self, file_path: str) -> set[str]:
         """Module, SCC and flow page ids that summarize *file_path*."""
@@ -90,9 +91,12 @@ def build_page_dependencies(
     + ``.file_paths``); ``scc_groups`` are ``(scc_id, files)`` pairs, exactly as
     :class:`~repowise.core.generation.selection.Selection` carries them.
     """
+    repo_wide = tuple(repo_wide_ids)
+    current_generation_ids = set(repo_wide)
     module_page_of: dict[str, str] = {}
     for group in module_groups:
         page_id = compute_page_id("module_page", group.key)
+        current_generation_ids.add(page_id)
         for path in group.file_paths:
             module_page_of.setdefault(path, page_id)
 
@@ -105,8 +109,9 @@ def build_page_dependencies(
     return PageDependencies(
         module_page_of=module_page_of,
         scc_pages_of={p: tuple(v) for p, v in scc_pages_of.items()},
-        repo_wide_ids=tuple(repo_wide_ids),
+        repo_wide_ids=repo_wide,
         flow_pages_of=dict(flow_pages_of or {}),
+        current_generation_ids=frozenset(current_generation_ids),
     )
 
 

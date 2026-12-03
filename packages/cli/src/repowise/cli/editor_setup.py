@@ -96,7 +96,9 @@ class EditorSetupOutcome:
     present: frozenset[str] | None = None
 
 
-def wired_tool_surfaces(repo_path: Path, rows: list[dict] | None = None) -> tuple[dict[str, Any], ...]:
+def wired_tool_surfaces(
+    repo_path: Path, rows: list[dict] | None = None
+) -> tuple[dict[str, Any], ...]:
     """The tool surface of each agent ``init`` can wire that is wired to repowise now."""
     from repowise.cli.agent_targets.registry import describe_agents
     from repowise.cli.agent_targets.tool_surface import agent_tool_surface
@@ -657,7 +659,7 @@ def refresh_editor_project_files(
     (``hooks.heal``). A repo initialised with ``--no-editor-setup`` gets
     nothing written.
     """
-    if _editor_setup_declined(repo_path):
+    if is_editor_setup_disabled() or _editor_setup_declined(repo_path):
         return
     resolved_options = options or EditorSetupOptions()
     resolved_options = _resolve_configured_project_file_optouts(repo_path, resolved_options)

@@ -194,6 +194,21 @@ def _record_update_outcome(
     )
 
 
+def _replay_pending_cleanup(repo_path: Any) -> None:
+    from repowise.core.pipeline.cleanup_debt import CleanupDebtError, has_pending_cleanup
+    from repowise.core.pipeline.cleanup_replay import replay_cleanup_debt
+
+    root = Path(repo_path)
+    if not has_pending_cleanup(root):
+        return
+    try:
+        resolved = run_async(replay_cleanup_debt(root))
+    except CleanupDebtError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if resolved:
+        console.print(f"[green]Deferred cleanup resolved {resolved} search-index entries.[/green]")
+
+
 def _finish_outcome(
     repo_path: Any,
     agents_md: bool | None,
@@ -208,6 +223,7 @@ def _finish_outcome(
     if write:
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
+        _replay_pending_cleanup(repo_path)
         with timed(timings, "read_snapshots"):
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
@@ -1115,13 +1131,122 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
         run.stale_pages_deferred = load_actionable_stale_targets(run, opts)
         _keep_planned_pages_stale(opts, run)
+        if run.index_only and not opts.defer_docs:
+            run.stale_db_paths = list(
+                dict.fromkeys([*run.stale_db_paths, *_idle_stale_renderer_paths(run.repo_path)])
+            )
         run.fill_file_pages = _file_pages_to_fill(run, opts)
+
+
+def _idle_stale_renderer_paths(repo_path: Path) -> list[str]:
+    """Check persisted subjects, not source-only WIP, before an idle exit.
+
+    The authenticated parse-cache envelope contains raw subject hashes in its
+    keys. Its per-file pickle blobs are deliberately never deserialized here.
+    """
+    from repowise.core.cache_seal import load_sealed_pickle
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.page_generator.structural import (
+        FILE_PAGE_TEMPLATE,
+        SYMBOL_SPOTLIGHT_TEMPLATE,
+        structural_content_hash,
+        structural_fingerprint,
+    )
+    from repowise.core.ingestion.parse_cache import parser_fingerprint
+
+    from .deterministic import load_file_page_render_keys, load_spotlight_render_keys
+
+    files = load_file_page_render_keys(repo_path)
+    spotlights = load_spotlight_render_keys(repo_path)
+    paths = {pid.removeprefix("file_page:") for pid in files} | set(spotlights)
+    if not paths:
+        return []
+    try:
+        cache_path = repo_path / ".repowise/parse_cache.pkl"
+        if (
+            cache_path.is_symlink()
+            or not cache_path.resolve().is_relative_to(repo_path.resolve())
+            or not cache_path.is_file()
+        ):
+            raise ValueError("parse cache is not a confined regular cache")
+        # A bounded envelope load, not an unbounded parse-cache audit.
+        if cache_path.stat().st_size > 256 * 1024 * 1024:
+            raise ValueError("parse cache exceeds the 256 MiB idle-check limit")
+        payload = load_sealed_pickle(cache_path, domain="parse_cache.pkl")
+        if payload.get("fingerprint") != parser_fingerprint():
+            raise ValueError("parse cache does not match the current parser")
+        subjects: dict[str, set[str]] = {}
+        from repowise.core.ingestion.path_identity import GitPathIdentity
+
+        identities = GitPathIdentity(repo_path)
+        alias_debt: set[str] = set()
+        for path, subject in payload.get("files", {}):
+            subjects.setdefault(path, set()).add(subject)
+            canonical = identities.canonical(path)
+            if canonical != path:
+                alias_debt.add(canonical)
+        language, style_fp, template_dir = _renderer_inputs(repo_path)
+        kwargs = dict(language=language, style_fingerprint=style_fp, template_dir=template_dir)
+        file_fp = structural_fingerprint(FILE_PAGE_TEMPLATE, **kwargs)
+        spotlight_fp = structural_fingerprint(SYMBOL_SPOTLIGHT_TEMPLATE, **kwargs)
+        root = repo_path.resolve()
+        stale, unknown = [], 0
+        head_tree = None
+        for path in sorted(paths):
+            canonical = identities.canonical(path)
+            if canonical != path or canonical in alias_debt:
+                # This is identity repair, not permission to reuse a blob whose
+                # nested symbol paths still carry the physical spelling.
+                stale.append(canonical)
+                continue
+            source = root / path
+            if not source.resolve().is_relative_to(root) or source.is_symlink():
+                unknown += 1
+                continue
+            hashes = subjects.get(path, set())
+            stored = files.get(compute_page_id("file_page", path))
+            expected_files = {structural_content_hash(h, file_fp) for h in hashes}
+            expected_spots = {structural_content_hash(h, spotlight_fp) for h in hashes}
+            needs_render = (stored is not None and stored not in expected_files) or any(
+                key not in expected_spots for key in spotlights.get(path, [])
+            )
+            if hashes and not needs_render:
+                # A current indexed subject stays current even if source-only
+                # WIP edits or deletes its working-tree file.
+                continue
+            if not source.exists():
+                from git import Repo
+
+                if head_tree is None:
+                    head_tree = Repo(root).head.commit.tree
+                try:
+                    _ = head_tree / path
+                except KeyError:
+                    # Only a committed absence belongs to deleted-file repair.
+                    stale.append(path)
+                else:
+                    unknown += 1
+                continue
+            if not hashes:
+                unknown += 1
+                continue
+            if needs_render:
+                stale.append(path)
+        if unknown:
+            console.print(
+                f"[yellow]Could not verify idle structural render keys for {unknown} "
+                "target(s): no safe indexed subject.[/yellow]"
+            )
+        return stale
+    except Exception as exc:
+        console.print(f"[yellow]Could not check idle structural render keys: {exc}[/yellow]")
+        return []
 
 
 def _at_sync_base(run: UpdateRun) -> bool:
@@ -1223,6 +1348,11 @@ def _history_stale_reason(stamp: object) -> str:
 
 def _already_up_to_date(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Nothing changed: refresh stamps under the lock, show notices, exit NOOP."""
+    if not opts.dry_run and not _heal_up_to_date_store(opts, run):
+        from repowise.core.pipeline.cleanup_debt import has_pending_cleanup
+
+        if has_pending_cleanup(Path(run.repo_path)):
+            return _emit_done(run, UpdateOutcome.DEFERRED)
     console.print("[green]Already up to date.[/green]")
     # A template wiki is current but has no model-written pages yet.
     if resolve_docs_mode(run.state) == "deterministic":
@@ -1256,8 +1386,6 @@ def _already_up_to_date(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             + (f" It {WHOLE_WIKI_REMEDY}." if model else "")
             + "[/dim]"
         )
-    if not opts.dry_run:
-        _heal_up_to_date_store(opts, run)
     repo_path = run.repo_path
     # Best-effort: a notice must never turn a clean no-op into an error.
     try:
@@ -1277,7 +1405,7 @@ def _already_up_to_date(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _emit_done(run, UpdateOutcome.NOOP)
 
 
-def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
+def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> bool:
     """Backfill fingerprints and re-stamp the store on the "up to date" path."""
     repo_path, state, head = run.repo_path, run.state, run.head
     # Backfill fingerprints an older index never wrote; an unset renderer stamp
@@ -1292,7 +1420,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
     heal_lock = try_acquire_update_lock(repo_path, head)
     if heal_lock is not None:
         log.debug("self_heal_skipped", reason="another update holds the lock")
-        return
+        return False
     try:
         if opts.defer_docs and run.renderer_changed:
             from .stale_targets import defer_renderer_pages
@@ -1324,6 +1452,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         consume_update_pending(repo_path, head)
     finally:
         release_update_lock(repo_path)
+    return True
 
 
 def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1704,11 +1833,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 
@@ -2034,20 +2159,27 @@ class _TemplatePages:
     docs_mode: str
     pages: list = field(default_factory=list)
     render_stats: dict[str, int] = field(default_factory=dict)
+    preserved_ids: set[str] = field(default_factory=set)
     # False after a failed renderer-driven render: keep the old stamp and pages.
     renderer_render_ok: bool = True
     docs_deferred: bool = False
 
 
 def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
-    """Index-only: re-render a template wiki (no model), persist, and finish."""
+    """Refresh structural cards in an existing wiki without rewriting prose."""
     docs_mode = resolve_docs_mode(run.state)
     pages = _TemplatePages(
         docs_mode=docs_mode,
         renderer_render_ok=docs_mode != "llm" and not opts.defer_docs,
         docs_deferred=opts.defer_docs,
     )
-    if pages.docs_mode == "deterministic" and not opts.defer_docs:
+    if pages.docs_mode in {"deterministic", "llm"} and not opts.defer_docs:
+        # The cascade reports the structural and model dependents together.
+        # Render the structural paths now; preserved model page IDs can still
+        # be marked stale by persistence and are never given to the renderer.
+        run.affected.regenerate = list(
+            dict.fromkeys([*run.affected.regenerate, *run.affected.decay_only])
+        )
         _render_template_pages(opts, run, pages)
     _stage(run, "persist")
     with _errors_reported(run):
@@ -2080,11 +2212,13 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
 def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
     from .deterministic import (
+        load_model_page_ids,
         load_prior_page_ids,
         persist_deterministic_pages,
     )
 
     _stage(run, "generate")
+    out.preserved_ids = load_model_page_ids(run.repo_path)
     prior_ids = load_prior_page_ids(run.repo_path, content_paths=run.affected.regenerate)
     full_scope = run.full_generation or run.renderer_changed
 
@@ -2095,6 +2229,10 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     out.renderer_render_ok = not (run.renderer_changed or run.wiki_rebuild) or (
         bool(out.pages) and len(degraded) == degraded_before_render
     )
+    if out.render_stats.get("embed_failed_pages"):
+        # A page with an unresolved vector must not be published as fresh.
+        out.pages = []
+        out.renderer_render_ok = False
     if run.config.generation_changed and len(degraded) > degraded_before_render:
         raise RuntimeError(
             "Configuration-driven page generation failed; the previous "
@@ -2102,16 +2240,19 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
         )
 
     if out.pages:
+        rendered_paths = {page.target_path for page in out.pages if page.page_type == "file_page"}
         # Its own session, so its own timing row.
         with timed(run.timings, "render.persist"):
             run.state["total_pages"] = persist_deterministic_pages(
                 repo_path=run.repo_path,
                 generated_pages=out.pages,
                 # Cascade-reached pages the render did not touch.
-                decay_paths=run.affected.decay_only,
+                decay_paths=[
+                    path for path in run.affected.decay_only if path not in rendered_paths
+                ],
                 degraded=degraded,
             )
-        if run.head:
+        if run.head and not (opts.index_only or opts.docs_flag is False):
             run.state["last_docs_commit"] = run.head
         console.print(
             f"  [green]✓[/green] Rebuilt [bold]{len(out.pages):,}[/bold] "
@@ -2143,11 +2284,14 @@ def _render_template_page_set(
         prior_page_ids=prior_ids,
         full_scope=full_scope,
         stats_out=out.render_stats,
+        excluded_page_ids=out.preserved_ids,
         # Config persistence embeds the finalized pages and treats failure as
         # fatal before stamping its fingerprint. Do not embed them twice.
         embed_during_generation=not run.config.generation_changed,
     )
-    structure_ids = set() if full_scope else structure_ids_to_render(run, prior_ids)
+    structure_ids = (
+        set() if full_scope else structure_ids_to_render(run, prior_ids) - out.preserved_ids
+    )
     if structure_ids:
         pages.extend(
             regenerate_deterministic_page_ids(
@@ -2164,6 +2308,7 @@ def _render_template_page_set(
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=prior_ids,
                 stats_out=out.render_stats,
+                embed_during_generation=not run.config.generation_changed,
             )
         )
     return pages
@@ -2262,12 +2407,12 @@ def _full_generation_page_ids(
         (run.renderer_changed or run.wiki_rebuild) and pages.renderer_render_ok
     )
     if template_wiki and full_render and not pages.docs_deferred:
-        return {page.page_id for page in pages.pages}
+        return {page.page_id for page in pages.pages} | pages.preserved_ids
     return None
 
 
 def _embed_config_pages(vector_store, pages: list) -> None:
-    from repowise.core.persistence.vector_store import embed_item
+    from repowise.core.persistence.vector_store import BatchEmbeddingError, embed_item
 
     embed_items = [
         item
@@ -2286,8 +2431,17 @@ def _embed_config_pages(vector_store, pages: list) -> None:
         )
         is not None
     ]
+
+    async def embed() -> None:
+        try:
+            await vector_store.embed_batch(embed_items)
+        except BatchEmbeddingError as exc:
+            if not exc.failed_items:
+                raise
+            await vector_store.embed_batch(list(exc.failed_items))
+
     try:
-        run_async(vector_store.embed_batch(embed_items))
+        run_async(embed())
     except Exception as exc:
         raise RuntimeError(
             "Configuration-driven vector refresh failed; the previous "

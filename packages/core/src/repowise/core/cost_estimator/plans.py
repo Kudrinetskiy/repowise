@@ -16,7 +16,6 @@ import structlog
 
 from repowise.core.generation import GENERATION_LEVELS
 from repowise.core.generation.selection import SelectionInputs, select_pages
-from repowise.core.generation.selection.selector import near_clone_paths
 
 from .types import PageTypePlan
 
@@ -70,15 +69,9 @@ def build_generation_plan(
     except Exception:
         community_info_map = {}
 
-    # The near-clones generation drops never get a page, so the plan leaves
-    # them out the same way, chosen from the same code files.
-    code_files = [p for p in files if is_code_file(p)]
-    drop = near_clone_paths(
-        code_files, pagerank, enabled=getattr(config, "dedupe_near_clones", True)
-    )
     selection = select_pages(
         SelectionInputs(
-            parsed_files=[p for p in files if p.file_info.path not in drop],
+            parsed_files=files,
             pagerank=pagerank,
             betweenness=betweenness,
             community=community,
@@ -94,7 +87,11 @@ def build_generation_plan(
     counts = selection.counts()
     counts["module_page"] = _written_module_pages(
         selection.module_groups,
-        [p for p in code_files if p.file_info.path not in drop],
+        [
+            p
+            for p in files
+            if is_code_file(p) and p.file_info.path not in selection.dropped_near_clone_paths
+        ],
         graph_builder,
     )
 

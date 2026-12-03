@@ -155,6 +155,7 @@ async def run_generation(
     persisted_page_ids: set[str] | None = None,
     stats_out: dict[str, int] | None = None,
     on_generation_complete: Callable[[list[str]], None] | None = None,
+    job_checkpoint_out: dict[str, Any] | None = None,
 ) -> list[Any]:
     """Run LLM-powered page generation.
 
@@ -181,6 +182,9 @@ async def run_generation(
 
     ``on_generation_complete`` receives the failed page ids from this run's own
     checkpoint. A failure to read or report them never fails generation.
+
+    ``job_checkpoint_out`` receives the final checkpoint with completed,
+    failed, and skipped page IDs for scoped outcome reporting.
 
     ``test_run`` limits generation to the top 10 files by PageRank, so a quick
     validation run can exercise the whole generation path without paying for a
@@ -327,6 +331,7 @@ async def run_generation(
         on_warning=on_warning,
         persisted_page_ids=persisted_page_ids,
         on_embed=display.on_embed,
+        job_checkpoint_out=job_checkpoint_out,
     )
     if stats_out is not None:
         stats_out["embed_failed_pages"] = generator.embed_failed_pages
