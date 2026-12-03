@@ -296,7 +296,9 @@ def count_documentable_files(parsed_files: list[Any]) -> int:
     nothing about. Exists so a caller can report what the volume policy is about
     to do before generation starts, in the same terms the policy uses.
     """
-    return sum(1 for p in parsed_files if _is_file_page_candidate(p) and _passes_importance_floor(p))
+    return sum(
+        1 for p in parsed_files if _is_file_page_candidate(p) and _passes_importance_floor(p)
+    )
 
 
 def count_eligible_file_pages(
