@@ -230,16 +230,22 @@ def build_dependencies(
     repo_wide_ids = [compute_page_id("repo_overview", repo_name)]
     repo_wide_ids += [r.page_id for r in records if r.page_type == "onboarding"]
 
+    from repowise.core.generation.page_generator.levels import planned_module_groups
+
+    flow_pages_of, selected_flow_ids = _flow_dependencies(parsed_files, graph_builder)
     return build_page_dependencies(
-        module_groups=selection.module_groups,
+        module_groups=planned_module_groups(selection, parsed_files, graph_builder),
         scc_groups=selection.scc_groups,
         repo_wide_ids=repo_wide_ids,
-        flow_pages_of=_flow_dependencies(parsed_files, graph_builder),
+        flow_pages_of=flow_pages_of,
+        selected_flow_ids=selected_flow_ids,
     )
 
 
-def _flow_dependencies(parsed_files: list[Any], graph_builder: Any) -> dict[str, tuple[str, ...]]:
-    """``file -> flow page ids`` from the same selection generation runs.
+def _flow_dependencies(
+    parsed_files: list[Any], graph_builder: Any
+) -> tuple[dict[str, tuple[str, ...]], frozenset[str] | None]:
+    """File dependencies and selected ids from the same plans generation runs.
 
     A graph that cannot be walked costs the flow pages their staleness signal,
     not the update, and says so: a silent empty map would leave every flow page
@@ -249,10 +255,10 @@ def _flow_dependencies(parsed_files: list[Any], graph_builder: Any) -> dict[str,
 
     try:
         plans = plans_for_index(graph_builder, parsed_files)
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+    except Exception as exc:
         log.warning("cascade.flow_dependencies_failed", error=str(exc))
-        return {}
-    return flow_pages_of_files(plans)
+        return {}, None
+    return flow_pages_of_files(plans), frozenset(plan.page_id for plan in plans)
 
 
 def selection_page_ids(sel: Selection, repo_name: str) -> set[str]:
@@ -408,6 +414,12 @@ def resolve_scope(
             pid for pid in seed_ids if pid.split(":", 1)[0] in _CONCEPT_PAGE_TYPES
         }
         retired = selected_concept_ids - current_generation_ids
+        if deps.selected_flow_ids is not None:
+            retired.update(
+                pid
+                for pid in seed_ids
+                if pid.startswith("flow_page:") and pid not in deps.selected_flow_ids
+            )
         seed_ids -= retired
         if ranked_seed is None and intent.all_pages:
             seed_ids.update(current_generation_ids)

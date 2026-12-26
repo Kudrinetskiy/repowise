@@ -30,6 +30,7 @@ from .helpers import (
     _is_infra_file,
     decisions_for_files,
     indexed_parsed_files,
+    is_code_file,
     rank_decisions,
 )
 
@@ -373,7 +374,13 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
-        rows.append({**row, **({"summary": summary} if summary else {}), **({"names": names} if names else {})})
+        rows.append(
+            {
+                **row,
+                **({"summary": summary} if summary else {}),
+                **({"names": names} if names else {}),
+            }
+        )
     return rows
 
 
@@ -395,6 +402,20 @@ def _group_material(group: Any) -> Any:
 
 def _has_parts(group: Any, groups: list[Any], heads: set[str]) -> bool:
     return bool(getattr(group, "is_rollup", False)) or bool(_part_pages(group, groups, heads))
+
+
+def planned_module_groups(selection: Any, files: list[Any], graph_builder: Any) -> list[Any]:
+    """Predict level 4's writable groups before building the full file contexts."""
+    from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
+
+    graph = graph_builder.graph()
+    has_material = {
+        p.file_info.path: bool(p.symbols)
+        or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
+        for p in files
+        if is_code_file(p) and p.file_info.path not in selection.dropped_near_clone_paths
+    }
+    return written_module_groups(selection.module_groups, has_material)
 
 
 def written_module_groups(groups: list[Any], file_has_material: dict[str, bool]) -> list[Any]:
@@ -451,7 +472,9 @@ def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resol
     )
 
 
-def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> list[tuple[str, Any]]:
+def build_level4_coros(
+    run: _GenerationRun, groups: list[Any] | None = None
+) -> list[tuple[str, Any]]:
     """Level 4 (module_page) for *groups* (default: every selected group), allow-set filtered."""
     gen = run.gen
     coros: list[tuple[str, Any]] = []
@@ -478,7 +501,9 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
-        if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
+        if _is_empty_module(
+            [bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)
+        ):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
             run._record_skip(page_id, "empty_module")
             continue
@@ -733,7 +758,9 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any]) -> tuple[Any, bool]:
+async def _material_or_unavailable(
+    run: _GenerationRun, capabilities: list[Any]
+) -> tuple[Any, bool]:
     """``(material, failed)``: none on a keyless run, and a failure said as one."""
     if getattr(getattr(run.gen, "_config", None), "deterministic", False):
         return None, False
@@ -742,7 +769,9 @@ async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any])
 
 
 def _has_written_overview(gen: Any, repo_name: str) -> bool:
-    prior = (getattr(gen, "_prior_pages", {}) or {}).get(compute_page_id("repo_overview", repo_name))
+    prior = (getattr(gen, "_prior_pages", {}) or {}).get(
+        compute_page_id("repo_overview", repo_name)
+    )
     return prior is not None and getattr(prior, "provider_name", "") != "template"
 
 

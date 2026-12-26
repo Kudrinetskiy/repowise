@@ -359,7 +359,9 @@ async def tombstone_pages_outside_generation(
     return marked
 
 
-async def retire_page_ids(session: Any, repo_id: str, page_ids: Iterable[str]) -> list[str]:
+async def retire_page_ids(
+    session: Any, repo_id: str, page_ids: Iterable[str], *, stale_flows_only: bool = False
+) -> list[str]:
     """Retire these pages: the generator, asked for each by id, no longer yields it."""
     ids = list(dict.fromkeys(page_ids))
     if not ids:
@@ -379,6 +381,12 @@ async def retire_page_ids(session: Any, repo_id: str, page_ids: Iterable[str]) -
     ).scalars()
     marked: list[str] = []
     for page in pages:
+        if stale_flows_only and (
+            page.page_type != "flow_page"
+            or page.pinned
+            or page.freshness_status not in {"stale", "expired"}
+        ):
+            continue
         _tombstone(page, [], TOMBSTONE_RETIRED)
         marked.append(page.id)
     return marked

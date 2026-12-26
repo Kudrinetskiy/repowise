@@ -53,6 +53,8 @@ class PageDependencies:
     # source makes the walkthrough describe code that has moved.
     flow_pages_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
     current_generation_ids: frozenset[str] | None = None
+    # None means the graph could not establish which stored flows were dropped.
+    selected_flow_ids: frozenset[str] | None = None
 
     def containers_of(self, file_path: str) -> set[str]:
         """Module, SCC and flow page ids that summarize *file_path*."""
@@ -84,6 +86,7 @@ def build_page_dependencies(
     scc_groups: Iterable[tuple[str, Iterable[str]]],
     repo_wide_ids: Iterable[str] = (),
     flow_pages_of: dict[str, tuple[str, ...]] | None = None,
+    selected_flow_ids: frozenset[str] | None = None,
 ) -> PageDependencies:
     """Invert the selection groups into per-file container page ids.
 
@@ -93,6 +96,8 @@ def build_page_dependencies(
     """
     repo_wide = tuple(repo_wide_ids)
     current_generation_ids = set(repo_wide)
+    if selected_flow_ids is not None:
+        current_generation_ids.update(selected_flow_ids)
     module_page_of: dict[str, str] = {}
     for group in module_groups:
         page_id = compute_page_id("module_page", group.key)
@@ -112,6 +117,7 @@ def build_page_dependencies(
         repo_wide_ids=repo_wide,
         flow_pages_of=dict(flow_pages_of or {}),
         current_generation_ids=frozenset(current_generation_ids),
+        selected_flow_ids=selected_flow_ids,
     )
 
 

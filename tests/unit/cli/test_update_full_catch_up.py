@@ -147,12 +147,12 @@ def test_unproduced_stale_pages_are_retired(tmp_path) -> None:
         await init_db(engine)
         async with get_session(create_session_factory(engine)) as session:
             repo = await upsert_repository(session, name="repo", local_path=str(repo_path))
-            for page_id in ("module_page:gone", "module_page:kept"):
+            for page_id in ("module_page:gone", "module_page:kept", "flow_page:failed"):
                 await upsert_page(
                     session,
                     page_id=page_id,
                     repository_id=repo.id,
-                    page_type="module_page",
+                    page_type=page_id.split(":")[0],
                     title=page_id,
                     content="body",
                     target_path=page_id.split(":")[1],
@@ -160,7 +160,7 @@ def test_unproduced_stale_pages_are_retired(tmp_path) -> None:
                     model_name="mock",
                     provider_name="mock",
                 )
-            await mark_page_ids_stale(session, repo.id, {"module_page:gone"})
+            await mark_page_ids_stale(session, repo.id, {"module_page:gone", "flow_page:failed"})
         await engine.dispose()
 
     async def statuses() -> dict[str, str]:
@@ -179,11 +179,15 @@ def test_unproduced_stale_pages_are_retired(tmp_path) -> None:
     asyncio.run(build())
     catch_up_mod.retire_unproduced(
         repo_path,
-        {"module_page:gone", "module_page:kept"},
+        {"module_page:gone", "module_page:kept", "flow_page:failed"},
         [SimpleNamespace(page_id="module_page:kept")],
     )
 
-    assert asyncio.run(statuses()) == {"module_page:gone": "tombstone", "module_page:kept": "fresh"}
+    assert asyncio.run(statuses()) == {
+        "module_page:gone": "tombstone",
+        "module_page:kept": "fresh",
+        "flow_page:failed": "stale",
+    }
     # No vector store is open here: the next update's persist drops its vector.
     from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 

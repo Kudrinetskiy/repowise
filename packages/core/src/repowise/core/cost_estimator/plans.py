@@ -52,7 +52,8 @@ def build_generation_plan(
         Per-file git metadata, including hotspot flags, matching the map
         passed to generation so both select the same file pages.
     """
-    from repowise.core.generation.page_generator.helpers import _is_infra_file, is_code_file
+    from repowise.core.generation.page_generator.helpers import _is_infra_file
+    from repowise.core.generation.page_generator.levels import planned_module_groups
 
     files = parsed_files
     if skip_tests:
@@ -85,15 +86,7 @@ def build_generation_plan(
     )
 
     counts = selection.counts()
-    counts["module_page"] = _written_module_pages(
-        selection.module_groups,
-        [
-            p
-            for p in files
-            if is_code_file(p) and p.file_info.path not in selection.dropped_near_clone_paths
-        ],
-        graph_builder,
-    )
+    counts["module_page"] = len(planned_module_groups(selection, files, graph_builder))
 
     plans: list[PageTypePlan] = []
     # Preserve the level-ordered output the prior implementation
@@ -114,9 +107,7 @@ def build_generation_plan(
                     page_type=page_type,
                     count=count,
                     level=GENERATION_LEVELS[page_type],
-                    folder_coverage=(
-                        selection.folder_coverage if page_type == "file_page" else []
-                    ),
+                    folder_coverage=(selection.folder_coverage if page_type == "file_page" else []),
                 )
             )
 
@@ -140,21 +131,6 @@ def build_generation_plan(
             plans.append(onboarding)
 
     return plans
-
-
-def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builder: Any) -> int:
-    """How many of *groups* level 4 writes: one with no file that defines or imports
-    anything, and no parts, gets no page."""
-    from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
-    from repowise.core.generation.page_generator.levels import written_module_groups
-
-    graph = graph_builder.graph()
-    has_material = {
-        p.file_info.path: bool(p.symbols)
-        or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
-        for p in code_files
-    }
-    return len(written_module_groups(list(groups), has_material))
 
 
 def _onboarding_plan(
