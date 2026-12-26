@@ -13,6 +13,8 @@ Installing or upgrading the global RepoWise CLI is user-controlled. Never do it 
 
 ## Temporary MCP isolation during approved maintenance
 
+For Codex, inspect both direct MCP registrations and installed plugins before selecting a route. The pinned CLI and the optional official Codex plugin are separate installations. See the installation reference §5 for the fork marketplace, seven bundled skills, optional hooks, and workspace discovery from the launch directory. Never assume that installing the CLI installs the plugin, or start a duplicate MCP. During exclusive maintenance include plugin-launched servers and verify the actual process, not just a direct registration.
+
 A user request to maintain or configure RepoWise includes permission to temporarily disable and restore existing RepoWise MCP connections when exclusive index access is needed, and to use the already installed or explicitly selected runtime for that task. Do not ask separately for a search pause or first access merely because the code pin changed, require the user to stop other agents, or coordinate a maintenance window among chats. Apply the existing preservation policy; this does not authorize extra backups or a CLI upgrade. Briefly announce the temporary outage and proceed within the requested maintenance scope.
 
 1. Identify the existing RepoWise MCP routes/processes that can access the affected indexes, including other workspaces sharing those indexes. Preserve their exact registration/enabled state. If concurrent access cannot be cheaply ruled out, isolate these routes rather than prolonging compatibility analysis.
@@ -44,7 +46,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.63.0` at `af70a11462e00686b02d7d9a05d3cdb646d582eb`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.63.0` at `ee528ad2136b46b740e302cc4f5f6de8dcdcbb5f`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.63 contracts
 
@@ -178,6 +180,10 @@ Use `--dry-run` before commands whose selected scope can be expensive or wrong:
 In the pinned patched build, dry-run planning, scope resolution, cost estimation, and real generation share the same near-clone-deduplicated selection. `generate --all` contains only current generatable concept IDs; retired or obsolete stored IDs are excluded. Other scopes are intersected with the same current selection, and an explicitly requested retired ID is reported rather than silently planned. This removes planner-only pages, but it does not eliminate legitimate runtime skips such as onboarding gates or missing file contexts.
 
 ### Logical dry-run guarantees
+
+For the patched CLI, compare the live flow ranking with stored walkthroughs. An empty leaf module with neither symbols nor dependencies is not a missing article. A dropped flow is not a deleted function. Full selection includes newly ranked flows; it does not ask a model to rewrite deselected ones. A failed ranking is not evidence for retirement.
+
+On an existing stale model wiki, preview `generate <REPO_ROOT> --stale --cascade none --dry-run` with the approved provider/model. Review each "Stale flow to retire" separately from model pages and decision lanes. With only approved retirements and no calls, run the same command without `--dry-run` under isolation. Do not retry an obsolete ID with `--page`. Expect retained SQL content with tombstone status, absence from FTS and vectors, zero cleanup debt, intact active prose and docs pointer, and a full doctor check. No generation checkpoint is expected for retirement alone. When there are calls, the normal approval and checkpoint rules still apply. Pinned pages, unavailable/empty rankings and failed or skipped renders are not cleanup authority.
 
 `update --full --dry-run` previews a single repository's fast-to-full upgrade or full-index catch-up. It does not generate prose or persist wiki/state changes, but metadata, caches and WAL/SHM may change. The first 0.63 store open may automatically convert LanceDB vectors; do not use a production preview as a migration pilot.
 
@@ -338,6 +344,8 @@ The required invariant is `planned = completed + failed + skipped`. The pinned b
 SQL `generation_jobs` is supplemental. Use `json_extract(config_json, '$.source')` and timestamps to prove that a row belongs to the same command; if it is absent or says `cli_update`, it cannot override the JSON checkpoint for a real `generate`.
 
 ## Stop mutations, not diagnostics
+
+An article missing under its original module ID may have been merged. Check `page_archive` by repository and page ID, reason, successor and the saved record's content/digest before claiming loss. A reuse marker confirms neither byte identity nor a new model call: compare body and digest separately and explain post-processing changes with the prior version. Never count unexplained mismatches as byte-identical.
 
 A nonzero exit, unexplained persisted-page count mismatch, missing/extra planned ID, `failed_pages > 0`, unresolved in-scope stale/degraded result, or confirmed contamination is a partial result. Preserved stale concept prose outside an approved structural-only scope must be reported separately; it is not an unresolved structural repair or permission to generate prose. In 0.63, written plus proven unchanged outcomes explain a smaller timestamp-selected row set; unchanged is not skipped or failed. Fail closed on **new mutations only**.
 
