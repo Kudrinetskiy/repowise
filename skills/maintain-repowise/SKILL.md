@@ -105,6 +105,8 @@ A SQLite error from this check follows the corruption/readability branch above; 
 
 ## Inspect before proposing installation
 
+On Codex CLI 0.161.0 an explicit disabled `mcp_servers.repowise` masks the bundled server of the same name. During an approved plugin cutover follow §5, preserve any access controls, and check the effective command and nonempty tools in the project. Plugin installation alone does not prove routing.
+
 Never answer an installation request with a generic `init` block. Inspect the target first, using read-only commands, and report what is already present before offering any mutation:
 
 ```bash
