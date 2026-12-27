@@ -236,7 +236,11 @@ def _replay_pending_cleanup(repo_path: Any) -> None:
     try:
         resolved = run_async(replay_cleanup_debt(root))
     except CleanupDebtError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(
+            str(exc),
+            reason="tool_error",
+            next_step="Check the repository and search stores before retrying the update.",
+        ) from exc
     if resolved:
         console.print(f"[green]Deferred cleanup resolved {resolved} search-index entries.[/green]")
 
