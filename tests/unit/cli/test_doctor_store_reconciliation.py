@@ -152,6 +152,7 @@ def test_an_unopenable_vector_store_is_a_failing_row(tmp_path: Path) -> None:
     assert "VectorStoreUnreadableError" in detail
     assert "repowise reindex" in detail
     assert rows["SQL ↔ Vector Store"] != (True, "in sync")
+    assert rows["Coordinator drift"][0] is False
 
 
 def test_an_empty_vector_store_is_not_in_sync(tmp_path: Path) -> None:
@@ -167,7 +168,9 @@ def test_an_empty_vector_store_is_not_in_sync(tmp_path: Path) -> None:
     assert detail == "2 missing, 0 orphaned"
 
 
-def test_repair_does_not_reembed_a_whole_wiki_on_a_paid_embedder(tmp_path: Path, monkeypatch) -> None:
+def test_repair_does_not_reembed_a_whole_wiki_on_a_paid_embedder(
+    tmp_path: Path, monkeypatch
+) -> None:
     """An empty store is a whole reindex; doctor points there instead of spending."""
     import shutil
 
@@ -184,12 +187,8 @@ def test_repair_does_not_reembed_a_whole_wiki_on_a_paid_embedder(tmp_path: Path,
         embedded.append(page_id)
 
     monkeypatch.setattr(NumpyVectorStore, "embed_and_upsert", _record)
-    monkeypatch.setattr(
-        "repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai"
-    )
-    monkeypatch.setattr(
-        "repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder()
-    )
+    monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "openai")
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
     printed: list[str] = []
     monkeypatch.setattr(
         repo_checks.console, "print", lambda *a, **k: printed.append(" ".join(map(str, a)))
@@ -212,9 +211,7 @@ def test_missing_vector_store_with_real_embedder_reports_missing_and_reindex_fix
 
     repo_path = asyncio.run(_build_repo(tmp_path))
     shutil.rmtree(repo_path / ".repowise" / "vectors")
-    (repo_path / ".repowise" / "config.yaml").write_text(
-        "embedder: openai\n", encoding="utf-8"
-    )
+    (repo_path / ".repowise" / "config.yaml").write_text("embedder: openai\n", encoding="utf-8")
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     by_id = {c.id: c for c in checks}
@@ -226,21 +223,18 @@ def test_missing_vector_store_with_real_embedder_reports_missing_and_reindex_fix
 
     coord = by_id["coordinator-drift"]
     assert coord.ok is False
-    assert coord.detail == "SQL=2, Vector=0, Drift=100.0%"
+    assert "Eligible SQL=2, Vector=0, Drift=100.0%" in coord.detail
+    assert "2 missing, 0 orphaned" in coord.detail
     assert coord.fix == "repowise reindex"
 
 
-def test_missing_vector_store_with_mock_embedder_stays_ok(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_missing_vector_store_with_mock_embedder_stays_ok(tmp_path: Path, monkeypatch) -> None:
     """Fast/keyless mode (mock embedder) without .repowise/vectors stays in sync."""
     import shutil
 
     repo_path = asyncio.run(_build_repo(tmp_path))
     shutil.rmtree(repo_path / ".repowise" / "vectors")
-    monkeypatch.setattr(
-        "repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "mock"
-    )
+    monkeypatch.setattr("repowise.cli.providers.resolve_embedder_for_repo", lambda _p: "mock")
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     by_id = {c.id: c for c in checks}
@@ -252,7 +246,9 @@ def test_missing_vector_store_with_mock_embedder_stays_ok(
 
     coord = by_id["coordinator-drift"]
     assert coord.ok is True
-    assert coord.detail == "SQL=2, Vector=unknown, Drift=N/A"
+    assert coord.level == "warn"
+    assert "Vector=unknown, Drift=N/A" in coord.detail
+    assert "semantic search off (mock)" in coord.detail
 
 
 def test_missing_vector_store_with_real_embedder_and_no_indexable_pages_stays_ok(
@@ -278,11 +274,9 @@ def test_missing_vector_store_with_real_embedder_and_no_indexable_pages_stays_ok
     assert by_id["coordinator-drift"].ok is True
 
 
-def test_coordinator_drift_counts_decisions_with_live_vector_store(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """When a live vector store holds decision embeddings, _decision_aware_drift
-    counts them on the SQL side (including when list_page_ids raises)."""
+@pytest.mark.parametrize("embedded", [False, True])
+def test_coordinator_drift_accepts_optional_decision_vectors(tmp_path: Path, embedded) -> None:
+    """A decision is valid if embedded, but never required to be embedded."""
     from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
@@ -308,7 +302,8 @@ def test_coordinator_drift_counts_decisions_with_live_vector_store(
 
         store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
         await store.embed_and_upsert(PAGE_MISSING, "Body.", {"title": "File: dropped.py"})
-        await store.embed_and_upsert(dec_vid, "because local", {"title": "Use SQLite"})
+        if embedded:
+            await store.embed_and_upsert(dec_vid, "because local", {"title": "Use SQLite"})
         await store.close()
 
     asyncio.run(_seed_decision_and_missing_page())
@@ -316,23 +311,10 @@ def test_coordinator_drift_counts_decisions_with_live_vector_store(
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     by_id = {c.id: c for c in checks}
     assert by_id["coordinator-drift"].ok is True
-    assert by_id["coordinator-drift"].detail == "SQL=3, Vector=3, Drift=0.0%"
-
-    async def _check_fallback_and_missing() -> None:
-        engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            res_present = {"sql_pages": 2, "vector_count": 3, "drift": 0.5}
-            await stores._decision_aware_drift(session, repo_path, res_present, object())
-            assert res_present == {"sql_pages": 3, "vector_count": 3, "drift": 0.0}
-
-            res_missing = {"sql_pages": 2, "vector_count": 0, "drift": 1.0}
-            await stores._decision_aware_drift(session, repo_path, res_missing, None)
-            assert res_missing == {"sql_pages": 2, "vector_count": 0, "drift": 1.0}
-        await engine.dispose()
-
-    asyncio.run(_check_fallback_and_missing())
-
+    detail = by_id["coordinator-drift"].detail
+    assert f"Eligible SQL={3 if embedded else 2}" in detail
+    assert "raw SQL pages=2" in detail
+    assert "Drift=0.0%" in detail
 
 
 @pytest.mark.parametrize("converted", [True, False])
