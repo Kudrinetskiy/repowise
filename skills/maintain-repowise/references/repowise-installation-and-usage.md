@@ -2,7 +2,7 @@
 
 ## Область и источник истины
 
-Цель — patched 0.65.0 поверх upstream v0.65.0, не описание текущей установки конкретного пользователя. Release pin: `dab45b454de7a631ab2eb2f83b2b1fd96ec68663`. Это проверенный CLI code-коммит; main может содержать отдельно проверенные изменения skill/helper/инструкции без изменения установленного CLI. Не подставлять изменяемый main. Проверки пакета не доказывают исправность живых индексов. Исторические результаты 0.48/0.55 сюда не переносятся как текущий PASS.
+Цель — patched 0.65.0 поверх upstream v0.65.0, не описание текущей установки конкретного пользователя. Release pin: `2c8554b3fd03b71314b14ffdab63b5e5b8f875fd`. Это проверенный CLI code-коммит; main может содержать отдельно проверенные изменения skill/helper/инструкции без изменения установленного CLI. Не подставлять изменяемый main. Проверки пакета не доказывают исправность живых индексов. Исторические результаты 0.48/0.55 сюда не переносятся как текущий PASS.
 
 Опции сверены с рабочим CLI 0.65.0: init, update, generate, restyle, reindex, doctor, workspace add. Перед выполнением проверить фактически выбранный runtime и его help. Полные готовые рецепты, accounting-скрипт и SQLite contamination audit находятся в основном SKILL.md; эта справка объясняет установку и выбор маршрута.
 
@@ -71,7 +71,7 @@ command -v ollama >/dev/null 2>&1 && ollama list
 
 ```bash
 uv tool install --force --python 3.13 \
-  "repowise @ git+https://github.com/Kudrinetskiy/repowise.git@dab45b454de7a631ab2eb2f83b2b1fd96ec68663"
+  "repowise @ git+https://github.com/Kudrinetskiy/repowise.git@2c8554b3fd03b71314b14ffdab63b5e5b8f875fd"
 repowise --version
 uv tool list --show-paths --show-version-specifiers
 ```
