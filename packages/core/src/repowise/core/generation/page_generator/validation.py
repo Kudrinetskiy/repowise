@@ -141,7 +141,11 @@ GENERATION_ARTIFACT_RULES: tuple[ArtifactRule, ...] = (
             r"|\bmyself\b"
         ),
         explanation="speaks as the generator rather than describing the code",
-        remedy="Write in the third person about the code, with no narrator.",
+        remedy=(
+            "Write in the third person about the code. Before returning the page, "
+            "scan the prose for the pronoun 'I' and its contractions. Rewrite those "
+            "sentences with the code as the subject. Delete process notes and offers of help."
+        ),
     ),
     ArtifactRule(
         name="supplied_context",
@@ -365,9 +369,7 @@ def validate_page_shape(page_type: str | None, content: str) -> None:
         raise PageShapeError(f"the page {detail}")
 
 
-def validate_generated_response(
-    response: GeneratedResponse, page_type: str | None = None
-) -> None:
+def validate_generated_response(response: GeneratedResponse, page_type: str | None = None) -> None:
     """Reject fresh provider output that is unsafe to persist as a wiki page.
 
     With *page_type*, the page is also held to its template's shape rules

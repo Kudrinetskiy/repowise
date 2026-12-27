@@ -1,5 +1,7 @@
 """Tests for the generated documentation completion contract."""
 
+import re
+
 import pytest
 
 from repowise.core.generation.page_generator.validation import (
@@ -123,10 +125,23 @@ def test_rejects_reference_to_the_provided_information() -> None:
         validate_generated_response(_response(content))
 
 
-def test_rejects_first_person_prose() -> None:
-    content = "# Overview\n\nI could not find a test suite, so I assumed the module is untested."
-    with pytest.raises(InvalidGeneratedContentError, match="first_person"):
-        validate_generated_response(_response(content))
+@pytest.mark.parametrize(
+    ("prose", "offending_phrase"),
+    [
+        ("I could not find a test suite, so I assumed the module is untested.", "I could not"),
+        ("I can explain how the openURL handler works.", "I can"),
+    ],
+)
+def test_first_person_retry_names_the_pronoun_but_not_the_phrase(
+    prose: str, offending_phrase: str
+) -> None:
+    with pytest.raises(InvalidGeneratedContentError, match="first_person") as exc:
+        validate_generated_response(_response(f"# Overview\n\n{prose}"))
+
+    # A generic request for third-person prose still elicited the same offer.
+    # Name the standalone pronoun for a final check, not the rejected wording.
+    assert re.search(r"\bI\b", exc.value.retry_hint)
+    assert offending_phrase not in exc.value.retry_hint
 
 
 def test_accepts_first_person_inside_a_code_block() -> None:
