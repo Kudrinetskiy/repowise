@@ -508,7 +508,7 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
     command._render_template_page_set(
         SimpleNamespace(concurrency=1),
         run,
-        SimpleNamespace(render_stats={}),
+        command._TemplatePages(docs_mode="deterministic"),
         {},
         full_scope=False,
     )
