@@ -146,7 +146,7 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
         await engine.dispose()
 
 
-def stale_flow_pages(run: UpdateRun) -> int:
+def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     """Decay the flow pages whose traced steps sit in a changed file.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
@@ -166,7 +166,7 @@ def stale_flow_pages(run: UpdateRun) -> int:
     from repowise.cli.helpers import run_async
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed))
+        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed, dry_run=dry_run))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
@@ -174,7 +174,9 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, set[str]]:
+async def _decay_flow_pages(
+    repo_path: object, changed: set[str], *, dry_run: bool
+) -> tuple[int, set[str]]:
     """Mark the flow pages walking through *changed* stale; return (count, keyless ids)."""
     import json
 
@@ -202,7 +204,8 @@ async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, 
                 for page_id, provider, meta in rows
                 if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
             }
-            await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
+            if not dry_run:
+                await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:
         await engine.dispose()

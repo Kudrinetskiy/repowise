@@ -89,6 +89,31 @@ def run(tmp_path: Path, monkeypatch):
     )
 
 
+def test_preview_plans_template_flows_without_decaying_stored_pages(run, monkeypatch):
+    from repowise.cli.commands.update_cmd import command
+
+    before = asyncio.run(_freshness(run.repo_path))
+    run.state = {}
+    run.timings = SimpleNamespace(start=lambda _: None, stop=lambda _: None)
+    run.graph_builder = SimpleNamespace(graph=lambda: None, pagerank=lambda: {})
+    run.detector = SimpleNamespace(get_affected_pages=lambda *a, **kw: SimpleNamespace())
+    run.parsed_files = []
+    monkeypatch.setattr(command, "can_regenerate_pages", lambda *_: False)
+    monkeypatch.setattr(command, "_stage", lambda *_: None)
+    for name in (
+        "_stale_renderer_paths",
+        "_unpaged_file_paths",
+        "_add_stale_pages",
+        "_widen_for_full_render",
+        "_report_page_plan",
+    ):
+        monkeypatch.setattr(command, name, lambda *_: None)
+    command._plan_pages(SimpleNamespace(cascade_budget=5, dry_run=True), run)
+    assert asyncio.run(_freshness(run.repo_path)) == before
+    assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
+    assert not run.degraded
+
+
 def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run):
     assert stale_targets.stale_flow_pages(run) == 2
     assert asyncio.run(_freshness(run.repo_path)) == {
