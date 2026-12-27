@@ -11,6 +11,12 @@ For installation, initial configuration, MCP/Ollama setup, local excludes, upgra
 
 Installing or upgrading the global RepoWise CLI is user-controlled. Never do it because a warning advertises a newer version, and never do it as an implicit maintenance step. Execute the pinned upgrade only when the user explicitly asks the agent to upgrade, or give the documented command when the user explicitly chooses to run it personally.
 
+## Limit concurrent work on macOS
+
+- For fork changes, run affected regressions first. Reserve the broad unit/provider suite for a release gate, cross-cutting risk or an explicit request; run it separately. Default to serial pytest, at most two workers with headroom. See reference §2A.
+- Do not overlap heavy tests and live wiki generation. Check for active jobs before starting either; defer your own job rather than stopping another one. Run one repository at a time.
+- For approved Codex CLI prose work, start at `--concurrency 3` (up to 4 with stable load), even if an older recipe or saved setting uses 10. Respect lower limits and explicit user choices. Use the same value for preview and execution; do not rewrite saved settings. Compare throughput, watcher errors and filesystem load before increasing it. These are operating limits, not a diagnosis of a memory leak.
+
 ## Temporary MCP isolation during approved maintenance
 
 For Codex, inspect both direct MCP registrations and installed plugins before selecting a route. The pinned CLI and the optional official Codex plugin are separate installations. See the installation reference §5 for the fork marketplace, seven bundled skills, optional hooks, and workspace discovery from the launch directory. Never assume that installing the CLI installs the plugin, or start a duplicate MCP. During exclusive maintenance include plugin-launched servers and verify the actual process, not just a direct registration.
@@ -36,7 +42,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<MISSING_PAGE_ID>`: one planned concept page that was not proven persisted; resolve it from the approved dry-run plan.
 - `<JOB_JSON>`: exact `.repowise/jobs/<job-id>.json` checkpoint for the real `generate` or `restyle` run being diagnosed. Resolve it from the emitted job ID/path or by matching the UTC boundary, repository, provider, model, and plan; never select a file only because it is newest.
 - `<PLANNED_PAGE_IDS_FILE>`: preserved approved dry-run page IDs, one exact ID per line. If RepoWise printed only counts, record that exact identity comparison is unavailable instead of inventing IDs.
-- `<PROVIDER>`, `<MODEL>`, `<REASONING>`, `<CONCURRENCY>`: values from this repository's `.repowise/config.yaml`, `repowise status`, or explicit user direction.
+- `<PROVIDER>`, `<MODEL>`, `<REASONING>`, `<CONCURRENCY>`: resolve from this repository's `.repowise/config.yaml`, `repowise status`, or explicit user direction. Apply the macOS limits above when choosing concurrency.
 - `<EMBEDDER>`: configured semantic embedder (`ollama`, `gemini`, `openai`, `openrouter`, `fastembed`, `edenai`, `litellm`, or `mock`); resolve it from `.repowise/config.yaml` and the available credentials/models. For auto-resolution omit init's `--embedder`; only commands whose current help accepts `auto` (such as reindex) may receive that literal value.
 - `<STYLE>`: `comprehensive`, `caveman`, `reference`, or `tutorial`.
 - `<BACKUP_PATH>`: explicit backup destination outside `<REPO_ROOT>`.
