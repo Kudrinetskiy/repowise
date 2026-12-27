@@ -13,7 +13,9 @@ Installing or upgrading the global RepoWise CLI is user-controlled. Never do it 
 
 ## Limit concurrent work on macOS
 
-- For fork changes, run affected regressions first. Reserve the broad unit/provider suite for a release gate, cross-cutting risk or an explicit request; run it separately. Default to serial pytest, at most two workers with headroom. See reference §2A.
+For Codex prose use a separately installed Codex CLI (tested: 0.180.0). Check the resolved executable, version and login before preview. Do not select the desktop app binary. Upgrade the CLI only by request. The provider launches a read-only writer in a private, disposable Codex profile with a link to the file login, not the interactive user's instructions, project, tools, hooks or plugins. Never print or copy credentials. If login, symlinks or isolation flags are unsupported, stop; do not retry using the interactive profile. See reference §7.
+
+- For a localized fork fix, run affected regressions, build and verify the real scenario; do not run the full suite just because several files changed. Reserve the broad unit/provider suite for a release gate, cross-cutting risk or an explicit request; run it separately. Default to serial pytest, at most two workers with headroom. See reference §2A.
 - Do not overlap heavy tests and live wiki generation. Check for active jobs before starting either; defer your own job rather than stopping another one. Run one repository at a time.
 - For approved Codex CLI prose work, start at `--concurrency 3` (up to 4 with stable load), even if an older recipe or saved setting uses 10. Respect lower limits and explicit user choices. Use the same value for preview and execution; do not rewrite saved settings. Compare throughput, watcher errors and filesystem load before increasing it. These are operating limits, not a diagnosis of a memory leak.
 
@@ -51,7 +53,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.65.0` at `635d2d957ad00c51e2fbcf64a651f70084fb8a72`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.65.0` at `32443f83346c62bd030960a964ea227d468dafed`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.65 contracts
 
@@ -401,6 +403,8 @@ RepoWise 0.65 automatically re-scores health on the next `update` when health co
 
 ## Audit model-written pages
 
+Do not accept a clean checkpoint or a fresh flag without inspecting the actual text. Include reused pages. In the pinned runtime use `repowise.core.generation.page_generator.validation.find_generation_artifact` on both fields of each active model row as an additional read-only check. Classify its matches: source-limit hedging is not necessarily a refusal. Compare the selected IDs, old/new hashes and page versions. Authoring refusals, internal planning notes, tool setup requests and instruction-loading errors are not documentation. A clean marker scan is not proof of quality.
+
 After every real `generate` or `restyle` run, inspect the generated page scope and audit stored content plus digest when that column exists before declaring success. This read-only SQLite recipe supports legacy 0.48 without adding the column or invoking a schema-migrating new CLI:
 
 ```bash
@@ -418,6 +422,9 @@ with sqlite3.connect(db_uri, uri=True) as db:
         "Сначала проверяю", "обязательные инструкции", "I am still working",
         "I need to inspect", "I will inspect", "You are Codex",
         "AGENTS.md instructions",
+        "Cannot write the page", "Не могу продолжить", "required instruction files",
+        "I couldn't complete", "I couldn't save", "Insufficient source facts for the requested page",
+        "Need citations on each paragraph",
     )
     print("audited_fields=" + ",".join(fields))
     print("digest=" + ("present" if "digest" in columns else "absent (legacy schema)"))
@@ -425,7 +432,7 @@ with sqlite3.connect(db_uri, uri=True) as db:
     query += " FROM wiki_pages ORDER BY page_type, id"
     for row in db.execute(query):
         for field in fields:
-            text = row[field] or ""
+            text = (row[field] or "").replace("’", "'")
             matches = [marker for marker in markers if marker.lower() in text.lower()]
             if matches:
                 print(dict(id=row["id"], page_type=row["page_type"],
