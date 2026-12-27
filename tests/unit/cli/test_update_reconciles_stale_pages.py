@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -217,20 +218,38 @@ def _llm_store_with_stale_page(tmp_path: Path, monkeypatch, pages=None) -> tuple
     return repo, head
 
 
+def test_preview_of_previous_schema_keeps_wiki_and_state(tmp_path: Path, monkeypatch) -> None:
+    """The first update after a 0.63 install must plan against the old store."""
+    repo, _ = _llm_store_with_stale_page(tmp_path, monkeypatch)
+    state = repo / ".repowise" / "state.json"
+    original = state.read_bytes()
+    database = repo / ".repowise" / "wiki.db"
+    with sqlite3.connect(database) as db:
+        db.execute("ALTER TABLE repositories DROP COLUMN decision_vector_revision")
+        pages = db.execute("SELECT * FROM wiki_pages ORDER BY id").fetchall()
+    (repo / "foo.py").write_text("def updated(): return 42\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "changed source")
+
+    result = _invoke(repo, "--index-only", "--no-agents", "--dry-run")
+
+    assert result.exit_code == 0, (result.exception, result.output)
+    assert "Dry run" in result.output
+    assert original == state.read_bytes()
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT * FROM wiki_pages ORDER BY id").fetchall() == pages
+
+
 @pytest.mark.parametrize("flag", ["--index-only", "--no-docs"])
-def test_index_only_noop_on_llm_store_with_stale_pages_is_up_to_date(
+def test_index_only_refreshes_stale_structural_page_on_current_llm_store(
     tmp_path: Path, monkeypatch, flag: str
 ) -> None:
     repo, _ = _llm_store_with_stale_page(tmp_path, monkeypatch)
-    _guard_pipeline(monkeypatch, provider_ready=True)
-
-    result = _invoke(repo, flag)
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "mock")
+    result = _invoke(repo, flag, "--no-agents")
 
     assert result.exit_code == 0, result.output
-    assert "Already up to date" in result.output
-    assert "1 stale page(s) wait for a model run" in result.output
-    # Left for a model run, not silently marked fresh.
-    assert asyncio.run(_freshness(repo))["foo.py"] == "stale"
+    assert "Already up to date" not in result.output
+    assert asyncio.run(_freshness(repo))["foo.py"] == "fresh"
 
 
 def test_llm_store_without_provider_is_up_to_date(tmp_path: Path, monkeypatch) -> None:
@@ -292,7 +311,8 @@ def test_index_only_on_llm_store_still_tombstones_a_deleted_files_page(
     assert "Stale pages for deleted files: 1" in output
     freshness = asyncio.run(_freshness(repo))
     assert freshness["gone.py"] == "tombstone"
-    assert freshness["foo.py"] == "stale"
+    # Structural-only work on a model wiki also refreshes the surviving card.
+    assert freshness["foo.py"] == "fresh"
 
 
 def test_explicit_docs_flag_still_tries_to_heal(tmp_path: Path, monkeypatch) -> None:

@@ -179,6 +179,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     index = _index(root)
     selected = {_flow_id(pkg) for pkg in ("alpha", "bravo", "charlie")}
     assert _flow_ids(index) == selected
+    # Incremental rendering reads the repository and prior pages before writing.
+    asyncio.run(_store(root, index, []))
     degraded: list[str] = []
     pages = _render(root, index, selected, degraded)
     assert degraded == []
@@ -192,6 +194,54 @@ def _shift_ranking(repo: Path):
     index = _index(repo)
     assert _flow_ids(index) == {_flow_id(pkg) for pkg in ("alpha", "bravo", "echo")}
     return index
+
+
+def test_generate_all_reconciles_flow_ranking_and_empty_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.generation import GenerationConfig, flow_pages
+    from repowise.core.generation.page_selection import PageRecord, PageSelectionIntent
+    from repowise.core.generation.scope import (
+        build_dependencies,
+        narrow_to_model_written,
+        resolve_scope,
+    )
+
+    _write_package(tmp_path, "echo", 12)
+    (tmp_path / "__init__.py").write_text("")
+    index = _index(tmp_path)
+    records = [
+        PageRecord(_flow_id("charlie"), "flow_page", "charlie/entry.py", is_template=False),
+        PageRecord("module_page:root", "module_page", "root", is_template=False),
+    ]
+
+    def plan_all():
+        deps = build_dependencies(
+            parsed_files=index.parsed_files,
+            graph_builder=index.graph_builder,
+            config=GenerationConfig(),
+            kg_ctx=None,
+            records=records,
+            repo_name="demo",
+        )
+        plan = resolve_scope(
+            records=records,
+            intent=PageSelectionIntent(all_pages=True),
+            cascade_mode="full",
+            deps=deps,
+        )
+        return narrow_to_model_written(plan, records)
+
+    plan = plan_all()
+    assert "module_page:root" not in plan.generate_ids
+    assert {pid for pid in plan.generate_ids if pid.startswith("flow_page:")} == {_flow_id("echo")}
+    assert set(plan.retired_page_ids) == {_flow_id("charlie"), "module_page:root"}
+
+    def unavailable(*_args):
+        raise RuntimeError("selection broke")
+
+    monkeypatch.setattr(flow_pages, "plans_for_index", unavailable)
+    assert plan_all().retired_page_ids == ("module_page:root",)
 
 
 def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path) -> None:

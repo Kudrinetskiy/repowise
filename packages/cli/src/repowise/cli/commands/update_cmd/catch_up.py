@@ -48,7 +48,9 @@ def catch_up_command(repo_path: Path) -> str:
         ws_root = find_workspace_root(repo_path)
         if ws_root is None:
             return fast_to_full_command()
-        return fast_to_full_command(_workspace_alias(ws_root, WorkspaceConfig.load(ws_root), repo_path))
+        return fast_to_full_command(
+            _workspace_alias(ws_root, WorkspaceConfig.load(ws_root), repo_path)
+        )
     except Exception:
         # A hint never fails the run; the bare command still works inside the repo.
         return fast_to_full_command()
@@ -134,7 +136,11 @@ def retire_unproduced(repo_path: Path, asked: set[str], pages: list[Any]) -> Non
 
     Rendering again cannot refresh them, so left alone they would stay stale for good.
     """
-    gone = asked - {page.page_id for page in pages}
+    # Flow retirement requires positive evidence from the live ranking in
+    # generate. A selected flow can be missing simply because rendering failed.
+    gone = {pid for pid in asked if not pid.startswith("flow_page:")} - {
+        page.page_id for page in pages
+    }
     if not gone:
         return
     retired = run_async(_retire(repo_path, gone))
@@ -142,7 +148,9 @@ def retire_unproduced(repo_path: Path, asked: set[str], pages: list[Any]) -> Non
         console.print(f"Retired {len(retired)} page(s) the code no longer yields.")
 
 
-async def _retire(repo_path: Path, page_ids: set[str]) -> list[str]:
+async def _retire(
+    repo_path: Path, page_ids: set[str], *, stale_flows_only: bool = False
+) -> list[str]:
     """Tombstone these pages and take them out of search.
 
     Their vectors go at the next update's persist (the same run, from the
@@ -166,7 +174,9 @@ async def _retire(repo_path: Path, page_ids: set[str]) -> list[str]:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return []
-            retired = await retire_page_ids(session, repo.id, page_ids)
+            retired = await retire_page_ids(
+                session, repo.id, page_ids, stale_flows_only=stale_flows_only
+            )
         if retired:
             for kind in ("fts", "vectors"):
                 record_cleanup_debt(repo_path, kind, set(retired))
