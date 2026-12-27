@@ -20,6 +20,7 @@ class GitPathIdentity:
         try:
             listing = subprocess.run(
                 ["git", "-C", str(self.root), "ls-files", "--stage", "-z"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=True,
