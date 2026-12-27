@@ -4,6 +4,7 @@ import json
 from io import StringIO
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 
 from repowise.cli import mcp_config
@@ -228,10 +229,24 @@ def test_vscode_setup_prints_only_when_files_are_created_or_updated(tmp_path: Pa
     assert buf_refresh.getvalue() == ""
 
 
-def test_vscode_setup_refresh_never_creates_the_workspace_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("existing", [None, "mcp.json", "extensions.json"])
+def test_vscode_setup_refresh_never_creates_missing_workspace_files(
+    tmp_path: Path, existing
+) -> None:
+    vscode = tmp_path / ".vscode"
+    if existing is not None:
+        vscode.mkdir()
+        (vscode / existing).write_text("{}", encoding="utf-8")
     VSCodeSetup().refresh_project_files(_silent_console(), tmp_path, EditorSetupOptions())
 
-    assert not (tmp_path / ".vscode").exists()
+    assert {p.name for p in vscode.glob("*.json")} == ({existing} if existing else set())
+    assert not (tmp_path / ".github" / "copilot-instructions.md").exists()
+    if existing == "mcp.json":
+        saved = json.loads((vscode / existing).read_text(encoding="utf-8"))
+        assert "repowise" in saved["servers"]
+    elif existing == "extensions.json":
+        saved = json.loads((vscode / existing).read_text(encoding="utf-8"))
+        assert "repowise-dev.repowise" in saved["recommendations"]
 
 
 def test_vscode_setup_refresh_skips_when_disabled(tmp_path: Path) -> None:

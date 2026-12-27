@@ -48,12 +48,9 @@ class VSCodeSetup:
     ) -> None:
         if self.project_file_id in options.disabled_project_files:
             return
-        # A refresh keeps a wired workspace current; it never creates one. An
-        # init that skipped editor setup would otherwise get .vscode files
-        # from its first update.
-        if not vscode_target.detect(repo_path):
-            return
-        _write_vscode_files(console_obj, repo_path)
+        # A refresh keeps each installed file current but does not restore a
+        # sibling that the user chose not to install or intentionally removed.
+        _write_vscode_files(console_obj, repo_path, existing_only=True)
 
 
 def _record_file_write(
@@ -117,7 +114,9 @@ def _write_instructions(console_obj: Any, repo_path: Path, written: list[Path]) 
         _record_file_write(console_obj, instructions, "Copilot instructions updated", written)
 
 
-def _write_vscode_files(console_obj: Any, repo_path: Path) -> list[Path]:
+def _write_vscode_files(
+    console_obj: Any, repo_path: Path, *, existing_only: bool = False
+) -> list[Path]:
     """Write or merge the managed .vscode files, skipping any JSONC file safely.
 
     Returns the paths actually written. A file we declined to touch is not in
@@ -125,7 +124,10 @@ def _write_vscode_files(console_obj: Any, repo_path: Path) -> list[Path]:
     happened rather than a restatement of what we intended.
     """
     written: list[Path] = []
-    _write_mcp(console_obj, repo_path, written)
-    _write_extensions(console_obj, repo_path, written)
-    _write_instructions(console_obj, repo_path, written)
+    if not existing_only or vscode_target.mcp_config_path(repo_path).exists():
+        _write_mcp(console_obj, repo_path, written)
+    if not existing_only or vscode_target.extensions_config_path(repo_path).exists():
+        _write_extensions(console_obj, repo_path, written)
+    if not existing_only or vscode_target.instructions_path(repo_path).exists():
+        _write_instructions(console_obj, repo_path, written)
     return written
