@@ -91,8 +91,31 @@ class GenerateOutcome:
     tokens: int = 0
     #: Model-written pages still stale after the run.
     stale_page_ids: set[str] = field(default_factory=set)
+    completed_page_ids: tuple[str, ...] = ()
+    failed_page_ids: tuple[str, ...] = ()
+    skipped_page_ids: tuple[str, ...] = ()
+    skip_reasons: dict[str, str] = field(default_factory=dict)
     #: The skipped decision lanes this run filled, when any were pending.
     decision_lanes: Any | None = None
+
+
+async def _retire_dropped_flows(repo_path: Path, ids: set[str]) -> list[str]:
+    """Keep prior prose, removing only confirmed stale entries from both searches."""
+    from repowise.cli.commands.update_cmd.catch_up import _retire
+    from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+    from repowise.core.pipeline.cleanup_replay import replay_cleanup_debt
+    from repowise.core.update_lock import holding_update_lock
+
+    with holding_update_lock(repo_path) as held:
+        if not held or any(load_cleanup_debt(repo_path, strict=True).values()):
+            raise RuntimeError("Cannot retire flows while another update or cleanup is pending")
+        retired = await _retire(repo_path, ids, stale_flows_only=True)
+        if retired:
+            await replay_cleanup_debt(repo_path)
+            console.print(
+                f"Retired {len(retired)} stale flow page(s) outside the current selection."
+            )
+        return retired
 
 
 async def run_scoped_generation(
@@ -207,6 +230,21 @@ async def run_scoped_generation(
         # generate writes the concept layer only; structural pages refresh on `repowise
         # update`, model-free ones on `update --full`: drop both from what the intent resolved to.
         plan = narrow_to_model_written(plan, rehydrated.records)
+        # A failed/empty graph, a failed render or a narrow request is not
+        # evidence that a paid description should disappear from search.
+        dropped: set[str] = set()
+        if (intent.all_pages or intent.stale) and rehydrated.deps.selected_flow_ids:
+            dropped = {
+                r.page_id
+                for r in rehydrated.records
+                if r.page_type == "flow_page"
+                and r.is_stale
+                and not r.pinned
+                and r.page_id in plan.retired_page_ids
+                and r.page_id not in rehydrated.deps.selected_flow_ids
+            }
+        for pid in sorted(dropped):
+            console.print("Stale flow to retire: " + pid, markup=False)
 
         if plan.unknown_page_ids:
             console.print(
@@ -214,7 +252,7 @@ async def run_scoped_generation(
             )
         # The decision lanes a keyless index skipped run with this model too.
         lane_plan = plan_decision_lanes(state, repo_path, rehydrated)
-        if not plan.generate_ids:
+        if not plan.generate_ids and not dropped:
             console.print("[yellow]Nothing to generate for that selection.[/yellow]")
             if lane_plan is None:
                 record_refusal("nothing_selected")
@@ -226,8 +264,11 @@ async def run_scoped_generation(
         proceed = gate_cost(
             plan.cost_plans, provider, repo_path, yes=yes, dry_run=dry_run, decisions=lane_plan
         )
-        if not proceed:
+        if not proceed or dry_run:
             return None
+        if dropped and not plan.generate_ids and lane_plan is None:
+            await _retire_dropped_flows(repo_path, dropped)
+            return None  # No model work: preserve the docs pointer and provider.
 
         # Construct the tracker directly (we are already in the event loop, so
         # the run_async-based build_cost_tracker helper would fail here).
@@ -240,7 +281,9 @@ async def run_scoped_generation(
         embedder = None
         vector_store = None
         try:
-            embedder = build_embedder(resolve_embedder(embedder_name, repo_path=repo_path), repo_path)
+            embedder = build_embedder(
+                resolve_embedder(embedder_name, repo_path=repo_path), repo_path
+            )
             vector_store = build_vector_store(repo_path, embedder, summaries=True)
             await recover_pending_decision_vectors(repo_path, vector_store)
         except DecisionVectorRecoveryError:
@@ -295,6 +338,13 @@ async def run_scoped_generation(
             cost_tracker=cost_tracker,
         )
 
+        if (
+            dropped
+            and not result.failed_page_ids
+            and not result.skipped_page_ids
+            and set(result.completed_page_ids) == plan.generate_ids
+        ):
+            result.swept_page_ids.extend(await _retire_dropped_flows(repo_path, dropped))
         total_pages, remaining_templates, stale_ids = await _page_stats(sf, repo_id)
         return GenerateOutcome(
             generated_pages=result.generated_pages,
@@ -306,6 +356,10 @@ async def run_scoped_generation(
             cost_usd=cost_tracker.session_cost,
             tokens=cost_tracker.session_tokens,
             stale_page_ids=stale_ids,
+            completed_page_ids=result.completed_page_ids,
+            failed_page_ids=result.failed_page_ids,
+            skipped_page_ids=result.skipped_page_ids,
+            skip_reasons=result.skip_reasons,
             decision_lanes=lanes,
         )
     finally:

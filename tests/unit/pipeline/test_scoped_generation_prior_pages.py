@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from repowise.core.generation.cascade import PageDependencies
 from repowise.core.generation.models import GeneratedPage
 from repowise.core.persistence import (
     create_engine,
@@ -92,7 +93,7 @@ async def _minimal_rehydrated():
             )
         ],
         kg_ctx=SimpleNamespace(available=False),
-        deps=SimpleNamespace(module_page_of={}),
+        deps=PageDependencies(),
         repo_name="demo",
     )
 
@@ -152,12 +153,15 @@ async def test_scoped_generation_prior_load_failure_does_not_abort(engine_and_sf
         assert prior_pages == {}
         return []
 
-    with patch(
-        "repowise.core.pipeline.run_generation",
-        new=fake_run_generation,
-    ), patch(
-        "repowise.core.persistence.load_prior_pages",
-        side_effect=OperationalError("SELECT", {}, Exception("db down")),
+    with (
+        patch(
+            "repowise.core.pipeline.run_generation",
+            new=fake_run_generation,
+        ),
+        patch(
+            "repowise.core.persistence.load_prior_pages",
+            side_effect=OperationalError("SELECT", {}, Exception("db down")),
+        ),
     ):
         result = await execute_scoped_generation(
             session_factory=sf,

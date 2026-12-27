@@ -352,7 +352,9 @@ def test_a_symbol_must_add_something_to_its_file_page():
 
 
 def test_one_file_keeps_at_most_the_per_file_cap():
-    symbols = [FakeSymbol(name=f"f{i}", id=f"pkg/a.py::f{i}") for i in range(SPOTLIGHTS_PER_FILE + 4)]
+    symbols = [
+        FakeSymbol(name=f"f{i}", id=f"pkg/a.py::f{i}") for i in range(SPOTLIGHTS_PER_FILE + 4)
+    ]
     uses = {s.id: SymbolUse(20, 20) for s in symbols}
     assert len(_spotlights(_one_file(*symbols), uses)) == SPOTLIGHTS_PER_FILE
 
@@ -579,3 +581,44 @@ def test_a_symbol_with_no_recorded_span_is_trivial():
     unranged = FakeSymbol(name="f", id="pkg/a.py::f", start_line=0, end_line=0)
     assert not spotlight_eligible(unranged, SymbolUse(4, 4))
     assert spotlight_eligible(unranged, SymbolUse(5, 5))
+
+
+def test_near_clone_dedupe_is_part_of_shared_selection() -> None:
+    parsed = [
+        FakeParsedFile(FakeFileInfo(f"pkg/{name}.py"), [FakeSymbol("same_shape")])
+        for name in ("alpha", "beta", "gamma")
+    ]
+    pagerank = {p.file_info.path: 0.0 for p in parsed}
+    config = GenerationConfig(dedupe_near_clones=True)
+
+    selection = select_pages(_inputs(parsed, pagerank, {}, {}, config))
+
+    assert selection.file_page_paths == ["pkg/alpha.py"]
+    assert {path for group in selection.module_groups for path in group.file_paths} == {
+        "pkg/alpha.py"
+    }
+
+
+def test_markdown_docs_get_file_pages_without_entering_concept_modules():
+    """Canonical Markdown is searchable even though docs are not code modules."""
+    path = "docs/_task/event-change-history/01-global-plan.md"
+    parsed = [
+        FakeParsedFile(
+            file_info=FakeFileInfo(
+                path=path,
+                language="markdown",
+                size_bytes=5_000,
+            ),
+            symbols=[],
+        )
+    ]
+
+    sel = select_pages(_inputs(parsed, {path: 0.0}, {path: 0.0}, {path: 0}, GenerationConfig()))
+
+    assert sel.file_page_paths == [path]
+    assert all(path not in group.file_paths for group in sel.module_groups)
+    assert count_documentable_files(parsed) == 1
+    # Incremental update/sweeping uses this owner rather than select_pages.
+    from repowise.core.generation.selection.selector import eligible_file_page_paths
+
+    assert eligible_file_page_paths(parsed, {path: 0.0}, hotspots=set()) == {path}

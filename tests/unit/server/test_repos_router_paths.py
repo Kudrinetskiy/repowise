@@ -283,7 +283,11 @@ async def test_update_repo_applies_each_field(client: AsyncClient) -> None:
     repo = await create_test_repo(client)
     resp = await client.patch(
         f"/api/repos/{repo['id']}",
-        json={"url": "https://example.com/r", "default_branch": "trunk", "settings": {"wiki_style": "caveman"}},
+        json={
+            "url": "https://example.com/r",
+            "default_branch": "trunk",
+            "settings": {"wiki_style": "caveman"},
+        },
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -549,6 +553,7 @@ async def test_estimate_prices_the_resolved_scope(client: AsyncClient) -> None:
         ],
         stale_ids=["a", "b"],
         unknown_page_ids=("zzz",),
+        retired_page_ids=("module_page:former",),
     )
     with (
         patch(
@@ -573,6 +578,7 @@ async def test_estimate_prices_the_resolved_scope(client: AsyncClient) -> None:
         "pages_by_type": {"module_page": 3, "repo_overview": 1},
         "pages_to_mark_stale": 2,
         "unknown_page_ids": ["zzz"],
+        "retired_page_ids": ["module_page:former"],
         "provider": {"name": "mock", "model": "claude-sonnet-4-6", "error": None},
         "estimate": {
             "estimated_cost_usd": 1.2346,
@@ -589,7 +595,7 @@ async def test_estimate_prices_the_resolved_scope(client: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_estimate_without_cost_plans_has_no_estimate(client: AsyncClient) -> None:
     repo = await create_test_repo(client)
-    plan = SimpleNamespace(cost_plans=[], stale_ids=[], unknown_page_ids=[])
+    plan = SimpleNamespace(cost_plans=[], stale_ids=[], unknown_page_ids=[], retired_page_ids=[])
     with (
         patch(
             "repowise.server.provider_config.get_chat_provider_instance",
@@ -629,6 +635,7 @@ async def test_estimate_reports_rehydrate_failure_as_a_note(client: AsyncClient)
         "pages_by_type": {},
         "pages_to_mark_stale": 0,
         "unknown_page_ids": [],
+        "retired_page_ids": [],
         "provider": {"name": "mock", "model": "claude-sonnet-4-6", "error": None},
         "estimate": None,
         "note": "no persisted graph",

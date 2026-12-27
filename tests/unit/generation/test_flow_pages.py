@@ -75,8 +75,13 @@ def test_the_operation_nobody_calls_is_the_flow_and_its_steps_are_real_calls():
 
 def test_a_test_calling_the_entry_does_not_stop_it_being_one():
     g = _graph(_CALLS, tests=("tests/test_run.py::test_run",))
-    g.add_node("tests/test_run.py::test_run", node_type="symbol", kind="function", name="test_run",
-               file_path="tests/test_run.py")
+    g.add_node(
+        "tests/test_run.py::test_run",
+        node_type="symbol",
+        kind="function",
+        name="test_run",
+        file_path="tests/test_run.py",
+    )
     assert [p.entry_id for p in select_flow_plans(g)] == ["cli/run.py::run_command"]
 
 
@@ -110,9 +115,11 @@ def test_the_diagram_boxes_are_the_steps_and_link_to_their_module_page():
     diagram = flow_diagram(plan, modules)
     assert diagram.startswith("```mermaid\nflowchart TD")
     assert diagram.count('["<b>') == len(plan.steps)
-    assert 'click S' in diagram and "module_page%3Aengine" in diagram
+    assert "click S" in diagram and "module_page%3Aengine" in diagram
     ctx = flow_context(plan, g, modules, {})
-    assert ctx["steps"][0]["cite"] == f"cli/run.py:{plan.steps[0].start_line}-{plan.steps[0].end_line}"
+    assert (
+        ctx["steps"][0]["cite"] == f"cli/run.py:{plan.steps[0].start_line}-{plan.steps[0].end_line}"
+    )
     assert ctx["modules"] == ["Engine"]
 
 
@@ -142,7 +149,7 @@ def test_a_graph_that_cannot_be_walked_warns_and_leaves_no_dependencies():
             raise ValueError("graph not built")
 
     with capture_logs() as logs:
-        assert _flow_dependencies([], Broken()) == {}
+        assert _flow_dependencies([], Broken()) == ({}, None)
     assert [(e["log_level"], e["event"]) for e in logs] == [
         ("warning", "cascade.flow_dependencies_failed")
     ]
@@ -155,5 +162,6 @@ def test_flow_dependencies_map_each_step_file_to_its_page():
 
     g = _graph(_CALLS)
     builder = SimpleNamespace(graph=lambda: g, _parsed_files={})
-    deps = _flow_dependencies([], builder)
+    deps, selected = _flow_dependencies([], builder)
+    assert selected == {"flow_page:cli/run.py::run_command"}
     assert deps["store/write.py"] == ("flow_page:cli/run.py::run_command",)

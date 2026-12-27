@@ -84,8 +84,16 @@ async def _seed(root: Path, *, graph: bool = True) -> str:
                 ("file_page:pkg/hooks.py", "file_page", "pkg/hooks.py", "template", None),
                 ("module_page:pkg", "module_page", "pkg", "template", None),
                 ("repo_overview:" + root.name, "repo_overview", root.name, "template", None),
-                ("module_page:det", "module_page", "det", "mock", {"deterministic": True}),
-                ("module_page:pinned", "module_page", "pinned", "mock", None),
+                # This one-file repository has exactly one live module. Use
+                # persisted onboarding slots for the other two concept pages.
+                (
+                    "onboarding:how_it_works",
+                    "onboarding",
+                    "how_it_works",
+                    "mock",
+                    {"deterministic": True},
+                ),
+                ("onboarding:key_concepts", "onboarding", "key_concepts", "mock", None),
             ]
             for page_id, page_type, target, provider, metadata in pages:
                 await upsert_page(
@@ -103,7 +111,7 @@ async def _seed(root: Path, *, graph: bool = True) -> str:
                     metadata=metadata,
                 )
             await session.execute(
-                update(Page).where(Page.id == "module_page:pinned").values(pinned=True)
+                update(Page).where(Page.id == "onboarding:key_concepts").values(pinned=True)
             )
             return repo.id
     finally:
@@ -140,6 +148,61 @@ async def _generate_count(root: Path) -> int:
         gate_cost=gate_cost,
     )
     return seen["calls"]
+
+
+async def test_stale_flow_outside_ranking_is_retired_without_a_model_call(tmp_path, monkeypatch):
+    from repowise.core.generation import flow_pages
+    from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    _write_repo(tmp_path)
+    (tmp_path / ".repowise" / "state.json").write_text("{}")
+    repo_id = await _seed(tmp_path)
+    engine = create_engine(get_db_url_for_repo(tmp_path))
+    sf = create_session_factory(engine)
+    old = "flow_page:pkg/hooks.py::old"
+    current = flow_pages.FlowPlan("pkg/hooks.py::run", "Run", (), 5, 1.0)
+    monkeypatch.setattr(flow_pages, "plans_for_index", lambda *_: [current])
+    try:
+        async with get_session(sf) as session:
+            await session.execute(update(Page).values(pinned=False))
+            for pid in (old, current.page_id):
+                await upsert_page(
+                    session,
+                    page_id=pid,
+                    repository_id=repo_id,
+                    page_type="flow_page",
+                    title=pid,
+                    content="saved prose",
+                    source_hash="h",
+                    target_path="pkg/hooks.py",
+                    model_name="mock",
+                    provider_name="mock",
+                )
+            await session.execute(
+                update(Page).where(Page.id == old).values(freshness_status="stale")
+            )
+
+        for preview, expected in [(True, "stale"), (False, "tombstone")]:
+            await run_scoped_generation(
+                tmp_path,
+                None,
+                GenerationConfig(),
+                intent=PageSelectionIntent(stale=True),
+                cascade_mode="none",
+                exclude_patterns=[],
+                embedder_name=None,
+                yes=True,
+                dry_run=preview,
+                gate_cost=lambda *a, **kw: not kw["dry_run"],
+            )
+            async with get_session(sf) as session:
+                page = await session.get(Page, old)
+                assert page.freshness_status == expected
+                assert page.content == "saved prose"
+                assert (await session.get(Page, current.page_id)).freshness_status == "fresh"
+            assert not any(load_cleanup_debt(tmp_path).values())
+    finally:
+        await engine.dispose()
 
 
 async def test_the_upgrade_line_counts_the_calls_generate_prices(tmp_path: Path) -> None:

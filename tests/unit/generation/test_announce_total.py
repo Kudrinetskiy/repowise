@@ -38,6 +38,12 @@ def _selection() -> SimpleNamespace:
         emit_repo_overview=False,
         emit_arch_diagram=False,
         deterministic_tail_paths=[],
+        file_page_paths=["src/example.py"],
+        module_groups=[],
+        scc_groups=[],
+        api_contract_paths=[],
+        infra_paths=[],
+        symbol_spotlights=[],
     )
 
 
@@ -48,12 +54,14 @@ def _fake_run(*, enable_onboarding: bool, completed_ids: set[str]) -> SimpleName
         selection=_selection(),
         kg_ctx=SimpleNamespace(available=False),
         config=SimpleNamespace(enable_onboarding=enable_onboarding),
+        repo_name="demo",
+        planned_page_ids=set(),
         completed_ids=completed_ids,
         # None: the selection-derived total path (a scoped run short-circuits
         # to len(only_page_ids), tested in test_deterministic_generation).
         only_page_ids=None,
         # No flow pages, so onboarding stays the only paid contribution.
-        _flow_page_count=lambda: 0,
+        flow_plans=lambda: [],
         on_total_known=announced.append,
         on_subphase=lambda name, total: paid.append((name, total)),
         job_system=None,
@@ -78,6 +86,9 @@ def test_total_includes_onboarding_pages() -> None:
     (free_total,) = run._announced
     # 1 file page + one page per registered onboarding slot, across both bars.
     assert free_total + _paid_total(run) == 1 + len(specs)
+    assert run.planned_page_ids == {"file_page:src/example.py"} | {
+        compute_page_id("onboarding", _onboarding.target_path(spec.slot)) for spec in specs
+    }
 
 
 def test_the_tiers_are_split_by_cost_not_by_level() -> None:
