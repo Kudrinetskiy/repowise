@@ -548,13 +548,16 @@ class FileTraverser:
         # Lazy: read only once a .gitignore rule matches something.
         self._tracked: _TrackedPaths | None = None
         self._tracked_lock = threading.Lock()
+        self._path_identity = None
         # Gitignored dirs walked only for the tracked files they hold. A nested
         # rule is matched against the child name alone, so without this the
         # untracked files beside a tracked `.gitkeep` would slip in.
         self._ignored_tracked_dirs: set[str] = set()
         # Per path component, so a deep tree judges each directory once.
         self._gitignore_level_cache: dict[tuple[str, bool], str | None] = {}
-        self._gitignore_chain_cache: dict[tuple[str, ...], tuple[tuple[int, pathspec.PathSpec], ...]] = {}
+        self._gitignore_chain_cache: dict[
+            tuple[str, ...], tuple[tuple[int, pathspec.PathSpec], ...]
+        ] = {}
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
         submodules = _parse_gitmodules(self.repo_root)
@@ -1128,6 +1131,15 @@ class FileTraverser:
         # Every caller passes a path ``_walk`` joined onto the root, so slicing
         # the root off is ``relative_to`` without a Path per file.
         rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
+        # Git and the physical directory can disagree on spelling. Share the
+        # Git snapshot when multiple traversal workers visit paths.
+        if self._path_identity is None:
+            with self._tracked_lock:
+                if self._path_identity is None:
+                    from .path_identity import GitPathIdentity
+
+                    self._path_identity = GitPathIdentity(self.repo_root)
+        rel_str = self._path_identity.canonical(rel_str)
 
         if self._skip_oversized(abs_path, rel_str, size_bytes):
             return None
@@ -1579,7 +1591,11 @@ def _tcltest_language(abs_path: Path, source: bytes | None = None) -> LanguageTa
     if abs_path.suffix.lower() != ".test":
         return None
     head = _head(abs_path, source, 8192)
-    return "tcl" if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head)) else None
+    return (
+        "tcl"
+        if head is not None and (b"::tcltest::" in head or _TCLTEST_REQUIRE.search(head))
+        else None
+    )
 
 
 def _content_language(
