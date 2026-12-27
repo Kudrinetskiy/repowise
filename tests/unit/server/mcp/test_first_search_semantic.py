@@ -9,6 +9,7 @@ the semantic grace and was flagged degraded.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -19,6 +20,7 @@ from repowise.core.providers.embedding.base import (
     warm_query_embedder,
 )
 from repowise.server.mcp_server import _state, tool_search
+from repowise.server.mcp_server._answer_pipeline import _safe_vector_search
 from repowise.server.mcp_server._answer_pipeline.leg_record import (
     begin_leg_record,
     retrieval_legs,
@@ -28,6 +30,7 @@ from repowise.server.mcp_server._helpers import (
     _resolve_repo_context,
     wait_for_vector_store,
 )
+from repowise.server.mcp_server.tool_search.retrieval import _vector_leg
 
 
 @pytest.fixture
@@ -72,6 +75,46 @@ def test_a_context_without_readiness_is_left_alone(loading_server) -> None:
     ctx = _Ctx()
     asyncio.run(wait_for_vector_store(ctx))
     assert ctx.vector_store == "own"
+
+
+@pytest.mark.parametrize("consumer", ["answer", "search"])
+@pytest.mark.parametrize("scope", ["native", "other_path", "other_session", "embedded"])
+async def test_first_retrieval_binds_only_native_single_repo(
+    loading_server, consumer, scope, tmp_path
+) -> None:
+    async def make_store(page_id):
+        store = InMemoryVectorStore(embedder=MockEmbedder())
+        await store.embed_and_upsert(page_id, "ready", {"page_type": "file_page"})
+        return store
+
+    own_id, loaded_id = "file_page:own.py", "file_page:loaded.py"
+    own = await make_store(own_id)
+    loaded = await make_store(loaded_id)
+    _state._vector_store_ready = asyncio.Event()
+    native = await _resolve_repo_context(None)
+    ctx = native
+    if scope != "native":
+        ctx = replace(native, vector_store=own, decision_store=own)
+        if scope == "other_path":
+            ctx.path = tmp_path / "worktree"
+        elif scope == "other_session":
+            ctx.session_factory = object()
+
+    async def retrieve():
+        if consumer == "answer":
+            return await _safe_vector_search(ctx, "ready")
+        return await _vector_leg(ctx, "ready", 5)
+
+    asyncio.get_running_loop().call_soon(_finish_loading, loaded)
+    if scope == "embedded":
+        with _state.serving(ctx):
+            hits = await retrieve()
+    else:
+        hits = await retrieve()
+
+    expected_id, expected_store = (loaded_id, loaded) if scope == "native" else (own_id, own)
+    assert [hit.page_id for hit in hits] == [expected_id]
+    assert ctx.decision_store is expected_store
 
 
 class _Hit:

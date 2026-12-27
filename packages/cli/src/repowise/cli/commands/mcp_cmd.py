@@ -218,6 +218,12 @@ def _start(
     no_workspace: bool,
 ) -> None:
     """Resolve the repository and workspace, then serve it."""
+    if transport == "stdio":
+        from repowise.server.mcp_server._stdio_logging import route_logging_to_stderr
+
+        # Configuration and workspace discovery precede the server's own guard.
+        route_logging_to_stderr()
+
     if path is None:
         repo_path = find_repowise_repo_root(Path.cwd()) or resolve_repo_path(None)
     else:
