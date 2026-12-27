@@ -23,6 +23,7 @@ from ..agent_digest import rejoin_questions
 from ..models import compute_source_hash
 from ..nav_titles import NAV_TITLE_KEY
 from .prompts import SYSTEM_PROMPTS
+from .validation import find_generation_artifact
 
 if TYPE_CHECKING:
     from .core import PriorPage
@@ -131,6 +132,12 @@ def reuse_prior_response(
         # gate's historical rendered-prompt comparison.
         matched = prior.source_hash == compute_source_hash(prompt)
     if not matched:
+        return None
+    # Older runs may have persisted a refusal as successful prose. Check both
+    # pieces before rejoining: only the questions survive from the digest.
+    if find_generation_artifact(prior.content) or (
+        prior.digest and find_generation_artifact(prior.digest)
+    ):
         return None
     # The stored body lost its questions to the digest and its ``Nav:`` line
     # to the page's metadata; the response it was split from carried both.

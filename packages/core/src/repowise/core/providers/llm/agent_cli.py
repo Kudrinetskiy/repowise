@@ -210,6 +210,10 @@ class AgentCliProvider(BaseProvider):
     def subprocess_env(self) -> dict[str, str] | None:
         return None
 
+    def subprocess_env_for_run(self, cwd: str | None) -> dict[str, str] | None:
+        """Bind per-call paths without mutating the shared provider or parent env."""
+        return self.subprocess_env()
+
     def exec_timeout_seconds(self) -> float:
         return EXEC_TIMEOUT_SECONDS
 
@@ -298,7 +302,7 @@ class AgentCliProvider(BaseProvider):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
-                env=self.subprocess_env(),
+                env=self.subprocess_env_for_run(cwd),
             )
         except FileNotFoundError as exc:
             raise ProviderError(self.provider_name, self.not_found_message) from exc

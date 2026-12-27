@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -211,6 +213,11 @@ def test_missing_cli_raises(monkeypatch, tmp_path):
 
 
 async def test_generate_invokes_codex_exec_with_stdin(monkeypatch, tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "AGENTS.md").write_text("private instruction")
+    (profile / "auth.json").write_text("{}")
+    monkeypatch.setenv("CODEX_HOME", str(profile))
     codex_cmd = str(tmp_path / "bin" / "codex.CMD")
     monkeypatch.setattr("shutil.which", lambda cmd: codex_cmd if cmd == "codex" else None)
     monkeypatch.setattr(
@@ -223,6 +230,10 @@ async def test_generate_invokes_codex_exec_with_stdin(monkeypatch, tmp_path):
     async def fake_exec(*args: str, **kwargs: Any) -> FakeProcess:
         captured["args"] = args
         captured["kwargs"] = kwargs
+        child = Path((kwargs["env"] or os.environ)["CODEX_HOME"])
+        assert not (child / "AGENTS.md").exists()
+        assert (child / "auth.json").samefile(profile / "auth.json")
+        assert Path(kwargs["cwd"]).resolve() == child.resolve()
         return proc
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
@@ -238,13 +249,25 @@ async def test_generate_invokes_codex_exec_with_stdin(monkeypatch, tmp_path):
     assert "user context" in prompt
     args = list(captured["args"])
     assert args[:6] == [codex_cmd, "exec", "--ephemeral", "--sandbox", "read-only", "--json"]
-    assert args[args.index("--cd") + 1] == str(tmp_path.resolve())
+    assert "--cd" not in args and "--skip-git-repo-check" in args
+    assert "--ignore-user-config" in args
+    assert not Path(captured["kwargs"]["env"]["CODEX_HOME"]).exists()
+    assert os.environ["CODEX_HOME"] == str(profile)
     configs = [args[i + 1] for i, a in enumerate(args) if a == "--config"]
     assert "project_doc_max_bytes=0" in configs
     assert 'model_reasoning_effort="low"' in configs
     assert args[args.index("--model") + 1] == "gpt-5.5"
     assert args[-1] == "-"
     assert captured["kwargs"]["stdin"] == asyncio.subprocess.PIPE
+
+
+def test_embedded_desktop_codex_is_not_used(monkeypatch, tmp_path):
+    bundled = (
+        tmp_path / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    )
+    monkeypatch.setattr("shutil.which", lambda cmd: str(bundled))
+    with pytest.raises(ProviderError, match="Codex CLI not found"):
+        CodexCliProvider(repo_path=tmp_path)
 
 
 async def test_generate_passes_supported_codex_reasoning_effort(monkeypatch, tmp_path):

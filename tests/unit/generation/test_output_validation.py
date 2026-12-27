@@ -171,6 +171,15 @@ Inline, the counter `I` is never reused.
     validate_generated_response(_response(content))
 
 
+def test_accepts_documented_write_errors_and_quoted_blockers() -> None:
+    validate_generated_response(
+        _response(
+            "The renderer cannot write the page because the workspace is read-only. "
+            "It logs `Cannot write the page yet: required instruction files were not found.`"
+        )
+    )
+
+
 def test_accepts_prose_that_merely_mentions_provided_files() -> None:
     """Only the model's own hedging phrasings are rejected, not the words."""
     content = (

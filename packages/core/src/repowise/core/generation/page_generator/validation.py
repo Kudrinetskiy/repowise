@@ -95,6 +95,25 @@ class ArtifactRule:
 
 GENERATION_ARTIFACT_RULES: tuple[ArtifactRule, ...] = (
     ArtifactRule(
+        name="generation_blocker",
+        # Match the author's status report, not prose about missing files,
+        # permissions, read-only workspaces or an application's error states.
+        pattern=re.compile(
+            r"^[ \t]*(?:[-*+] +)?(?:"
+            r"(?:cannot|can't|could not|couldn't) (?:write|generate|complete) "
+            r"the (?:wiki )?page(?: yet)?(?:[:.]| because\b)"
+            r"|(?:я )?не могу продолжить:\s*(?:обязательн\w*|требуется|не удалось)\b"
+            r"|insufficient source facts for the requested page\b"
+            r")|\bneed citations on each paragraph\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+        explanation="reports a generation blocker or drafting notes instead of documentation",
+        remedy=(
+            "Return the finished Markdown directly. Document only facts available in "
+            "the request; omit unsupported details and do not try to read or save files."
+        ),
+    ),
+    ArtifactRule(
         name="trailing_offer",
         # An offer of further work, which only makes sense to whoever is
         # holding the conversation.  The offer verb is required: "let me know"
@@ -235,6 +254,16 @@ def reset_artifact_check_counts() -> None:
     _artifact_check_counts.clear()
 
 
+def find_generation_artifact(content: str) -> tuple[ArtifactRule, str] | None:
+    """Scan fresh or stored prose without counting cache lookups as provider calls."""
+    prose = prose_text(content).replace("’", "'")
+    for rule in GENERATION_ARTIFACT_RULES:
+        match = rule.pattern.search(prose)
+        if match is not None:
+            return rule, match.group(0).strip()
+    return None
+
+
 def _artifact_detail(content: str) -> tuple[str, str] | None:
     """Describe the first generation artifact in ``content``, if any.
 
@@ -242,15 +271,14 @@ def _artifact_detail(content: str) -> tuple[str, str] | None:
     the log, the second names the rule and its remedy but not the phrase, so a
     re-ask built from it does not repeat the words that failed.
     """
-    prose = prose_text(content)
-    for rule in GENERATION_ARTIFACT_RULES:
-        match = rule.pattern.search(prose)
-        if match is not None:
-            _artifact_check_counts["rejected"] += 1
-            _artifact_check_counts[f"rejected:{rule.name}"] += 1
-            detail = f"{rule.name}: {rule.explanation} ({match.group(0).strip()!r})"
-            return detail, rule.retry_hint
-    return None
+    artifact = find_generation_artifact(content)
+    if artifact is None:
+        return None
+    rule, phrase = artifact
+    _artifact_check_counts["rejected"] += 1
+    _artifact_check_counts[f"rejected:{rule.name}"] += 1
+    detail = f"{rule.name}: {rule.explanation} ({phrase!r})"
+    return detail, rule.retry_hint
 
 
 def _pathological_repetition_detail(content: str) -> str | None:

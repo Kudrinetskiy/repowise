@@ -113,8 +113,8 @@ BACKENDS = [
         _codex_stdout,
         tokens=(120, 40, 30),
         books_cost=False,
-        repo_flag="--cd",
-        env=None,
+        repo_flag=None,
+        env={},
     ),
     Backend(
         OpenCodeProvider,

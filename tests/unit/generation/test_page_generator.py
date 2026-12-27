@@ -235,8 +235,28 @@ def _page(content: str) -> GeneratedResponse:
     return GeneratedResponse(content=content, input_tokens=10, output_tokens=20)
 
 
-async def test_artifact_violation_is_retried_once_and_recovers(sample_config):
-    provider = MockProvider(responses=[_page(_BANNED_PHRASING), _page(_CLEAN_PAGE)])
+_BLOCKED_PAGE = "Cannot write the page yet: required instruction files were not found."
+_BLOCKED_RU = "Не могу продолжить: обязательное чтение инструкций требует встроенный читатель."
+
+
+@pytest.mark.parametrize(
+    "rejected",
+    [
+        _BANNED_PHRASING,
+        _BLOCKED_PAGE,
+        _BLOCKED_RU,
+        "Cannot write the page because these required instruction files are missing:",
+        "I couldn’t complete the documentation task because the required Context Mode "
+        "root check reported",
+        "The wiki page is drafted, but I couldn’t save it: the workspace is read-only",
+        "Insufficient source facts for the requested page.",
+        "Could break into 3 sections plus changing safely, reading list, questions. "
+        "Need citations on each paragraph maximum one. Since facts from JSON, "
+        "spans exact available only excerpts;",
+    ],
+)
+async def test_artifact_violation_is_retried_once_and_recovers(sample_config, rejected):
+    provider = MockProvider(responses=[_page(rejected), _page(_CLEAN_PAGE)])
     generator = PageGenerator(provider, ContextAssembler(sample_config), sample_config)
 
     response = await generator._call_provider("module_page", "Document this module.", "request-id")
@@ -369,6 +389,36 @@ def test_generated_page_retains_completion_stop_metadata(sample_config):
 
     assert page.metadata["stop_reason"] == "end_turn"
     assert page.metadata["provider_stop_reason"] == "stop"
+
+
+@pytest.mark.parametrize(
+    ("body", "digest"),
+    [(_BLOCKED_RU, ""), ("# Old page", f"## Questions\n\n- {_BLOCKED_PAGE}")],
+)
+async def test_prior_generation_artifact_forces_rewrite(sample_config, body, digest):
+    provider = MockProvider(responses=[_page(_CLEAN_PAGE)])
+    prior = PriorPage(
+        source_hash="old",
+        content_hash="unchanged",
+        model_name=provider.model_name,
+        content=body,
+        digest=digest,
+    )
+    generator = PageGenerator(
+        provider,
+        ContextAssembler(sample_config),
+        sample_config,
+        prior_pages={compute_page_id("module_page", "pkg"): prior},
+    )
+    response = await generator._call_provider(
+        "module_page",
+        "Document this module.",
+        "request-id",
+        target_path="pkg",
+        reuse_content_hash="unchanged",
+    )
+    assert response.content == _CLEAN_PAGE
+    assert provider.call_count == 1
 
 
 async def test_prior_page_reuse_bypasses_fresh_output_validation(sample_config):
