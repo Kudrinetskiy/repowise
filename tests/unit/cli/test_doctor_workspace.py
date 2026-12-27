@@ -8,6 +8,7 @@ entry removal).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from pathlib import Path
@@ -124,8 +125,22 @@ def test_doctor_command_workspace_flag_runs(tmp_path: Path) -> None:
     _git_init(backend)
     sha = "0" * 40
     _write_state(backend, sha)
-    # Create empty wiki.db so the per-repo db check has something to bite on.
-    (backend / ".repowise" / "wiki.db").write_bytes(b"")
+
+    async def index_member() -> None:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import upsert_repository
+        from repowise.core.persistence.database import init_db
+
+        engine = create_engine(f"sqlite+aiosqlite:///{backend / '.repowise' / 'wiki.db'}")
+        try:
+            await init_db(engine)
+            async with get_session(create_session_factory(engine)) as session:
+                await upsert_repository(session, name="backend", local_path=str(backend))
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(index_member())
 
     cfg = WorkspaceConfig(
         repos=[RepoEntry(
@@ -140,8 +155,6 @@ def test_doctor_command_workspace_flag_runs(tmp_path: Path) -> None:
     result = runner.invoke(
         doctor_command, [str(tmp_path), "--workspace"],
     )
-    # The per-repo db check may fail because wiki.db is an empty file,
-    # but the workspace doctor wiring must not crash.
     assert result.exit_code == 0, result.output
     assert "backend" in result.output
 
