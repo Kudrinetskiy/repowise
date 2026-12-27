@@ -51,7 +51,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.65.0` at `78dcd5f3e00b1a853d9a8850189c298ee484a281`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.65.0` at `635d2d957ad00c51e2fbcf64a651f70084fb8a72`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.65 contracts
 
@@ -187,6 +187,10 @@ Use `--dry-run` before commands whose selected scope can be expensive or wrong:
 In the pinned patched build, dry-run planning, scope resolution, cost estimation, and real generation share the same near-clone-deduplicated selection. `generate --all` contains only current generatable concept IDs; retired or obsolete stored IDs are excluded. Other scopes are intersected with the same current selection, and an explicitly requested retired ID is reported rather than silently planned. This removes planner-only pages, but it does not eliminate legitimate runtime skips such as onboarding gates or missing file contexts.
 
 ### Logical dry-run guarantees
+
+On this pin, an update preview includes affected flow pages in the plan without marking them stale in SQL. Verify per-ID freshness, content/digest hashes and state before and after a preview, not the database file hash alone. Older builds could mark flows stale during planning. Do not clear existing flags manually.
+
+Exception to routine update rules: if the release requires a one-time wiki rebuild, an approved plain update can regenerate existing concept prose. On an LLM wiki, index-only defers this rebuild. Preview with the intended concurrency, distinguish estimated model calls from file counts, and obtain approval for the rebuild before using --yes. Verify model outcomes, retirements and doctor afterward.
 
 For the patched CLI, compare the live flow ranking with stored walkthroughs. An empty leaf module with neither symbols nor dependencies is not a missing article. A dropped flow is not a deleted function. Full selection includes newly ranked flows; it does not ask a model to rewrite deselected ones. A failed ranking is not evidence for retirement.
 
