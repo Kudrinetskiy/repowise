@@ -419,8 +419,12 @@ def _render_pages(
             prior_pages=prior_page_ids or {},
             repo_path=repo_path,
         )
-        # A template render takes every page it is fed; deterministic mode
-        # bypasses the budget already, so no page-id scoping is needed.
+        # A standalone render without a prior wiki has no cards to retain.
+        # An exact non-symbol scope would discard every retained ID anyway.
+        retain_spotlights = prior_page_ids is not None and (
+            only_page_ids is None
+            or any(pid.startswith("symbol_spotlight:") for pid in only_page_ids)
+        )
         with console.status("  Rebuilding documentation pages from code…"):
             pages = run_async(
                 generator.generate_all(
@@ -433,7 +437,9 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
-                    persisted_page_ids=load_live_template_spotlight_ids(repo_path),
+                    persisted_page_ids=(
+                        load_live_template_spotlight_ids(repo_path) if retain_spotlights else None
+                    ),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )
