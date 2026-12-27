@@ -42,6 +42,10 @@ def _run(selection: Selection) -> tuple[Any, _Gen]:
     gen = _Gen()
     run = SimpleNamespace(
         gen=gen,
+        config=SimpleNamespace(deterministic=True),
+        resume=False,
+        only_page_ids=None,
+        persisted_page_ids={"symbol_spotlight:app/auth.py::get_current_user"},
         parsed_files=[pf],
         sel_api_paths=set(),
         source_map={},
