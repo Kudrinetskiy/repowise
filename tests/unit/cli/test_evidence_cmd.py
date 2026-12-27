@@ -384,6 +384,13 @@ def _agent_files(root: Path, *, claude: bool = False, agents: bool = False) -> N
             path.write_text(f"# mine\n{start}\nold\n{end}\n", encoding="utf-8")
 
 
+@pytest.fixture
+def allow_project_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exercise project-level opt-outs and managed sections, not the suite-wide opt-out.
+    monkeypatch.delenv("REPOWISE_SKIP_EDITOR_SETUP", raising=False)
+
+
+@pytest.mark.usefixtures("allow_project_refresh")
 @pytest.mark.parametrize("no_editor_setup", [True, False])
 def test_a_stored_run_never_creates_an_agent_file(indexed, no_editor_setup) -> None:
     """Indexed with ``--no-editor-setup`` (or with no agent file chosen), a run writes none."""
@@ -400,6 +407,7 @@ def test_a_stored_run_never_creates_an_agent_file(indexed, no_editor_setup) -> N
     assert not (root / "AGENTS.md").exists()
 
 
+@pytest.mark.usefixtures("allow_project_refresh")
 def test_a_stored_run_refreshes_only_the_agent_files_setup_wrote(indexed) -> None:
     root, head = indexed
     _agent_files(root, claude=True)
@@ -411,6 +419,7 @@ def test_a_stored_run_refreshes_only_the_agent_files_setup_wrote(indexed) -> Non
     assert not (root / "AGENTS.md").exists()
 
 
+@pytest.mark.usefixtures("allow_project_refresh")
 def test_a_user_written_claude_md_stays_untouched_when_only_agents_md_is_ours(indexed) -> None:
     root, head = indexed
     _agent_files(root, agents=True)
