@@ -53,7 +53,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.65.0` at `5dc6671cf96cfece6c10231f81cb362f5c8a8673`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.65.0` at `c640fa12f30b07b6749ac496adebe581dc823051`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.65 contracts
 
@@ -1289,6 +1289,8 @@ codex mcp list
 Fully restart ChatGPT/Codex so the old MCP process exits. Through RepoWise MCP, require `list_repos` to report workspace mode, the exact workspace root, the default alias, and every configured alias; then run one read-only query against each alias.
 
 ### 12C: Synchronize workspace indexes
+
+For cross-repo HTTP coverage use reference §5, “Мобильные HTTP-связи”. Preserve Swift request extraction, Kotlin Retrofit vs JAX-RS disambiguation and same-HEAD contract invalidation on fork upgrades. Verify actual consumer → provider links by method and path; distinguish exact matches from candidates. A healthy local index does not prove workspace coverage.
 
 Apply the common identity, WIP, cleanup-debt and write-boundary gates to every selected child before a workspace command. A blocked child's state is not permission to update the other children or change the selection silently.
 
