@@ -2604,12 +2604,20 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
 
 
 def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
-    """The vector store a config-driven rebuild writes to, or None without one."""
+    """Supply the index-only writer for config rebuilds and document sections."""
     config = run.config
     if pages.docs_deferred:
         return None
     if not (config.traversal_changed or config.generation_changed):
-        return None
+        # Section sync checks every parsed document, even on a renderer-only
+        # update at the same HEAD. Only new/changed sections will be embedded.
+        from repowise.core.ingestion.document_sections import is_document_file
+
+        if not any(
+            is_document_file(run.repo_path / pf.file_info.path, pf.file_info)
+            for pf in run.parsed_files or ()
+        ):
+            return None
     vector_store = _build_update_vector_store(
         run.repo_path,
         run.cfg,

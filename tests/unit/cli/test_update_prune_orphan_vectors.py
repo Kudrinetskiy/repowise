@@ -175,7 +175,9 @@ async def _vector_ids(repo_path: Path) -> set[str]:
         await store.close()
 
 
-def _run_update(repo_path: Path, *, dry_run: bool = False) -> UpdateOutcome:
+def _run_update(
+    repo_path: Path, *, dry_run: bool = False, index_only: bool = False
+) -> UpdateOutcome:
     return run_update(
         path=str(repo_path),
         provider_name=None,
@@ -187,6 +189,7 @@ def _run_update(repo_path: Path, *, dry_run: bool = False) -> UpdateOutcome:
         workspace=False,
         no_workspace=True,
         repo_alias=None,
+        index_only=index_only,
     )
 
 
@@ -250,6 +253,34 @@ def test_update_after_commit_prunes_orphan_vectors(tmp_path: Path, monkeypatch) 
     remaining = asyncio.run(_vector_ids(repo_path))
     assert remaining == {OWN, SHARED, DECISION_LIVE, DECISION_RETAINED, DECISION_OTHER}
     assert MISSING_VEC not in remaining
+
+
+def test_index_only_embeds_new_document_sections_without_config_change(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import git as gitpython
+
+    class LocalEmbedder(_FixedWidthEmbedder):
+        async def embed(self, texts):
+            return [[0.25] * self.dimensions for _ in texts]
+
+    repo, _ = asyncio.run(_seed_repo(tmp_path))
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *a, **kw: LocalEmbedder())
+    (repo / "guide.md").write_text(BODY, encoding="utf-8")
+    index = gitpython.Repo(repo).index
+    index.add(["guide.md"])
+    actor = gitpython.Actor("test", "test@example.com")
+    index.commit("add guide", author=actor, committer=actor)
+
+    _run_update(repo, index_only=True)
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute("SELECT id FROM wiki_pages WHERE page_type='document_section'")
+        sections = {row[0] for row in rows}
+    assert sections == {"document_section:guide.md#overview"}
+    vectors = asyncio.run(_vector_ids(repo))
+    assert sections <= vectors
+    assert SHARED in vectors and MISSING_VEC not in vectors
 
 
 def test_prune_skips_when_decision_rekey_is_pending(tmp_path: Path) -> None:
