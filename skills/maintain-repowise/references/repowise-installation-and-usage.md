@@ -2,7 +2,7 @@
 
 ## Область и источник истины
 
-Цель — patched 0.65.0 поверх upstream v0.65.0, не описание текущей установки конкретного пользователя. Release pin: `32443f83346c62bd030960a964ea227d468dafed`. Это проверенный CLI code-коммит; main может содержать отдельно проверенные изменения skill/helper/инструкции без изменения установленного CLI. Не подставлять изменяемый main. Проверки пакета не доказывают исправность живых индексов. Исторические результаты 0.48/0.55 сюда не переносятся как текущий PASS.
+Цель — patched 0.65.0 поверх upstream v0.65.0, не описание текущей установки конкретного пользователя. Release pin: `5dc6671cf96cfece6c10231f81cb362f5c8a8673`. Это проверенный CLI code-коммит; main может содержать отдельно проверенные изменения skill/helper/инструкции без изменения установленного CLI. Не подставлять изменяемый main. Проверки пакета не доказывают исправность живых индексов. Исторические результаты 0.48/0.55 сюда не переносятся как текущий PASS.
 
 Опции сверены с рабочим CLI 0.65.0: init, update, generate, restyle, reindex, doctor, workspace add. Перед выполнением проверить фактически выбранный runtime и его help. Полные готовые рецепты, accounting-скрипт и SQLite contamination audit находятся в основном SKILL.md; эта справка объясняет установку и выбор маршрута.
 
@@ -71,7 +71,7 @@ command -v ollama >/dev/null 2>&1 && ollama list
 
 ```bash
 uv tool install --force --python 3.13 \
-  "repowise @ git+https://github.com/Kudrinetskiy/repowise.git@32443f83346c62bd030960a964ea227d468dafed"
+  "repowise @ git+https://github.com/Kudrinetskiy/repowise.git@5dc6671cf96cfece6c10231f81cb362f5c8a8673"
 repowise --version
 uv tool list --show-paths --show-version-specifiers
 ```
@@ -370,7 +370,14 @@ Reindex не пишет prose, но пишет embeddings и может вызв
 
 Перед выбором reindex проверить `.repowise/cleanup-debt.json` и исходную ошибку cleanup (Recipe 11D). Неудачное удаление swept SCC/symbol/file ID — не отсутствие embeddings. В текущем pin отдельно одобренный обычный update обрабатывает сохранённый долг и при неизменных HEAD/config: single-repo, workspace, выбранный alias и workspace-docs. Очистка выполняется под update-lock, без генерации страниц/embeddings; SQL повторно проверяет ownership/freshness. Ожившая собственная страница отменяет старое намерение удаления, сохраняя поиск; чужие/неподдерживаемые IDs и повреждённый ledger блокируют очистку. При постоянном сбое IDs остаются в очереди, CLI сообщает ошибку без full-index fallback. Preview и занятая блокировка долг не очищают. После одобренного Recipe 1A/12C сопоставить exact debt и eligible SQL/FTS/vector sets, сохранить prose/docs-pointer; одного no-op сообщения недостаточно. Не редактировать/обнулять ledger и не вызывать delete API самостоятельно.
 
-При diagnosed missing vectors с тем же embedder/model можно согласовать reindex . --embedder <EMBEDDER>. Если явно доказана memory/timeout проблема, меньший --batch-size допустим после классификации причины, не бесконечный retry.
+**Только пропущенные разделы документации (Recipe 11A).** При обычном `update --index-only` без отложенной документации fork передаёт хранилище векторов для новых и изменённых разделов, даже если настройки не менялись. Старые пропуски в неизменённых разделах повтор такого update не устраняет. Не переиндексировать всю базу автоматически.
+
+1. После полного doctor при исправных SQL/FTS, нуле orphan и пустом cleanup-debt сверить точные ID: все пропуски должны быть активными, пригодными для поиска `document_section` именно этого репозитория. Согласовать точный набор и модель; при смешанном наборе остановиться.
+2. При отдельном согласии на дозаполнение изолировать MCP, исключить писателей, проверить HEAD, привязку пути, локальную Ollama и совпадение модели и размерности с manifest. Использовать Python установленного pin, штатные `try_acquire_update_locks` и `release_update_locks` в finally. Под блокировкой повторить сравнение, сохранить хеши страниц и существующих векторов. Не менять SQL, config, state, Git или editor-файлы.
+3. Из read-only SQL брать только отсутствующие ID. Передавать поля `SectionRow` (id, page_type, title, content, summary, target_path, digest) небольшими партиями в `repowise.core.ingestion.document_sections.embed_section_pages` с проверенным семантическим store. Не использовать mock, замену store, генератор текста или общий doctor --repair. При ошибке остановить запись, сверить остаток, не повторять обработанные ID.
+4. Закрыть store, проверить старые хеши и точное объединение прежних ID с согласованным набором. Полный doctor: нет missing/orphan, drift 0%, FTS согласован. Восстановить MCP и проверить поиск и контекст. Это внутренние API данного pin, при обновлении сверить сигнатуры.
+
+При остальных diagnosed missing vectors с тем же embedder/model можно согласовать reindex . --embedder <EMBEDDER>. Если явно доказана memory/timeout проблема, меньший --batch-size допустим после классификации причины, не бесконечный retry.
 
 Если все orphan IDs — SQL template file_page tombstones и их target отсутствует одновременно в живом дереве (включая symlinks), HEAD и Git index, применим точечный Recipe 11C без reindex. Нужны отдельное разрешение на exact IDs, остановленные writers/MCP и preview receipt проверенного helper из scripts/cleanup_tombstone_vectors.py. Apply повторно проверяет root/HEAD/полный vector-ID fingerprint и весь допустимый набор, затем удаляет только утверждённые векторы. Никаких SQL/source/prose/state изменений или embeddings; после операции — точное равенство оставшихся IDs и полный doctor/preservation audit. Смешанный набор, отсутствующая SQL-строка, model-written/другой тип страницы, существующий файл или изменённые inputs блокируют этот рецепт. Одобрение одного набора не распространяется автоматически на другие repo.
 

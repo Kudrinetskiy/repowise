@@ -53,7 +53,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.65.0` at `32443f83346c62bd030960a964ea227d468dafed`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.65.0` at `5dc6671cf96cfece6c10231f81cb362f5c8a8673`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.65 contracts
 
@@ -1111,6 +1111,8 @@ repowise doctor
 ```
 
 ### 11A: Missing vectors only, same embedder and model
+
+For a verified document-section-only gap, prefer the targeted procedure in reference §9 (search for `embed_section_pages`) over rebuilding the store. A patched non-deferred index-only run now supplies the configured vector store for newly synchronized documents even without a configuration change. It does not backfill old holes in unchanged sections. Prove the exact missing IDs; a matching count is not evidence. Require explicit recovery approval, no cleanup debt, no orphans and a matching semantic model. Never use a delete-only or mock store for this repair.
 
 After classifying any cleanup debt, use ordinary reindex for diagnosed missing vectors/embedding failure with the same embedder/model and `0 orphaned`. It is not a repair for deferred deletion or merely a raw-count mismatch:
 
