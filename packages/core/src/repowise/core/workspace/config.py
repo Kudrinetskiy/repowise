@@ -334,7 +334,14 @@ class WorkspaceConfig:
         *workspace_root* is given) re-runs it with no repo changed. Other tags
         stay out, so editing a conformance tag never forces a re-analysis.
         """
-        payload: list[Any] = [self.contracts.to_dict(), self.conformance.to_dict()]
+        # Check the extractor version before the same-HEAD workspace fast path.
+        from .contracts import CONTRACTS_VERSION
+
+        payload: list[Any] = [
+            CONTRACTS_VERSION,
+            self.contracts.to_dict(),
+            self.conformance.to_dict(),
+        ]
         if workspace_root is not None:
             dialects = sql_dialects({r.alias: workspace_root / r.path for r in self.repos})
             if any(dialects.values()):  # only when set, so every other workspace keeps its stamp

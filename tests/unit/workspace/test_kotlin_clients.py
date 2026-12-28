@@ -140,6 +140,63 @@ def ids(source: str, rel_path: str = "src/Sync.kt") -> list[str]:
     return sorted(c.contract_id for c in contracts(source, rel_path))
 
 
+class TestRetrofit:
+    def test_retrofit_paths_are_consumed_not_served(self):
+        source = """import retrofit2.http.GET
+import retrofit2.http.POST
+import retrofit2.http.Path
+import retrofit2.http.Url
+
+interface AssistantApi {
+    @GET("assistant/chat-topics/")
+    fun topics(): List<String>
+
+    @GET
+    fun download(@Url url: String): ByteArray
+
+    @POST("chats/{chatGuid}/" +
+          "receipt/")
+    fun receipt(@Path("chatGuid") chatGuid: String)
+}
+"""
+        rows = HttpExtractor().extract(Path("."), "mobile", files=[("Api.kt", ".kt", source)])
+        assert sorted((c.role, c.contract_id, c.meta.get("client")) for c in rows) == [
+            ("consumer", "http::GET::/assistant/chat-topics", "retrofit"),
+            ("consumer", "http::POST::/chats/{param}/receipt", "retrofit"),
+        ]
+
+    def test_wildcard_import_and_custom_http_method_require_a_known_path(self):
+        source = """import retrofit2.http.*
+interface Api {
+    @HTTP(method = "DELETE", path = "chat/{id}/reactions/", hasBody = true)
+    fun remove(@Path("id") id: String, @Body body: Reaction)
+    @HTTP(method = "DELETE", hasBody = true)
+    fun removeAt(@Url url: String, @Body body: Reaction)
+    @PATCH(value = "chat/{id}/")
+    fun edit(@Path("id") id: String)
+    // @GET("chat/deprecated")
+}
+"""
+        assert ids(source) == [
+            "http::DELETE::/chat/{param}/reactions",
+            "http::PATCH::/chat/{param}",
+        ]
+
+    def test_importing_an_unrelated_retrofit_annotation_preserves_jaxrs(self):
+        source = """import jakarta.ws.rs.*
+import retrofit2.http.Body
+@Path("/accounts")
+class Accounts {
+    @GET @Path("/active")
+    fun active(): List<String> = listOf()
+}
+"""
+        rows = HttpExtractor().extract(Path("."), "service", files=[("Api.kt", ".kt", source)])
+        assert [(c.role, c.contract_id) for c in rows] == [
+            ("provider", "http::GET::/accounts/active")
+        ]
+
+
 class TestKotlinClientsRecognition:
     def test_a_verb_call_carries_its_url_argument_and_verb(self):
         rows = [(m.method, m.url) for m in ktor_calls(LITERALS)]

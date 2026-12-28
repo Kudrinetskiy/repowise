@@ -1348,6 +1348,25 @@ _JAXRS_PATH_RE = re.compile(r"""@Path\s*\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']
 
 _JAXRS_VERB_RE = re.compile(rf"@(?P<verb>{_JAXRS_VERBS})\b")
 
+_RETROFIT_IMPORT_RE = re.compile(
+    rf"^[ \t]*import[ \t]+retrofit2\.http\.({_JAXRS_VERBS}|HTTP|\*)"
+    r"[ \t]*(?=;|//|\r?$)",
+    re.MULTILINE,
+)
+
+
+def retrofit_methods(content: str) -> set[str]:
+    """Unqualified Retrofit annotations, including pathless verbs used with @Url."""
+    imports = set(_RETROFIT_IMPORT_RE.findall(content))
+    if "*" in imports:
+        imports = {*_JAXRS_VERBS.split("|"), "HTTP"}
+        # An explicit JAX-RS import takes precedence over a wildcard.
+        imports.difference_update(
+            re.findall(r"(?m)^[ \t]*import[ \t]+(?:javax|jakarta)\.ws\.rs\.(\w+)", content)
+        )
+    return imports
+
+
 # Any `@Path(...)`, literal or not.
 _JAXRS_PATH_OPEN_RE = re.compile(r"@Path\s*\(")
 
@@ -1396,7 +1415,10 @@ def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     ``None`` when it names one this cannot read (a constant); the class prefix
     is stitched on by the consumer, the only side that knows how to compose one.
     """
+    retrofit = retrofit_methods(content)
     for m in _JAXRS_VERB_RE.finditer(content):
+        if m.group("verb") in retrofit:
+            continue  # Retrofit @Path binds a parameter, not a resource path.
         end = _jaxrs_decl_end(content, m.start())
         sub = _JAXRS_PATH_RE.search(content, m.end(), end)
         if sub is None and _JAXRS_PATH_OPEN_RE.search(content, m.end(), end):

@@ -118,6 +118,16 @@ async def test_no_sql_dialect_keeps_existing_stamps_and_rows(
     assert extracted == []
 
 
+def test_extractor_upgrade_invalidates_workspace_even_at_same_head(
+    workspace: WorkspaceConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.workspace import contracts
+
+    stamp_analysis_config(workspace, tmp_path)
+    monkeypatch.setattr(contracts, "CONTRACTS_VERSION", contracts.CONTRACTS_VERSION + 1)
+    assert analysis_config_changed(workspace, tmp_path)
+
+
 async def test_repo_sql_dialect_change_invalidates_analysis_and_rows(
     workspace: WorkspaceConfig,
     tmp_path: Path,

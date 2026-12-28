@@ -1,4 +1,4 @@
-"""Kotlin HTTP consumer dialect: Ktor client calls.
+"""Kotlin HTTP consumer dialect: Ktor calls and Retrofit declarations.
 
 Ktor spells one request in three ways, and all three are recognised here:
 
@@ -29,6 +29,7 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.framework_routes import retrofit_methods
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..langs import KOTLIN
@@ -205,23 +206,53 @@ def ktor_calls(content: str) -> Iterator[ClientCallMatch]:
         )
 
 
+_RETROFIT_RE = re.compile(r"@(retrofit2\.http\.)?([A-Z]+)\s*\(")
+
+
+def retrofit_calls(content: str) -> Iterator[ClientCallMatch]:
+    """Read the declared path only; the Retrofit instance's base is not known here."""
+    imported = retrofit_methods(content)
+    for m in _RETROFIT_RE.finditer(content):
+        verb = m.group(2)
+        if m.group(1):
+            if verb not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "HTTP"}:
+                continue
+        elif verb not in imported:
+            continue
+        args = call_arguments(content, m.end() - 1)
+        if not args:
+            continue
+        if verb == "HTTP":
+            named = {a[1]: a[2] for arg in args if (a := _NAMED_ARG_RE.fullmatch(arg))}
+            method = method_from_argument(named.get("method", ""))
+            url = named.get("path")
+        else:
+            method = verb
+            value = _NAMED_ARG_RE.fullmatch(args[0])
+            url = value[2] if value else args[0]
+        if method and url:
+            yield ClientCallMatch(client="retrofit", method=method, url=url, offset=m.start())
+
+
 class KotlinClientsDialect:
     name = "kotlin-clients"
     extensions = KOTLIN
-    requires = (_KTOR_PACKAGE,)
+    requires = (_KTOR_PACKAGE, "retrofit2.http.")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        rows = list(ktor_calls(content))
-        if not rows:
+        rows = list(ktor_calls(content)) if _KTOR_PACKAGE in content else []
+        retrofit = list(retrofit_calls(content)) if "retrofit2.http." in content else []
+        if not rows and not retrofit:
             return []
+        constants = string_constants(content, KOTLIN_SYNTAX)
         # `.get("key")` on a map has no slash; the receiver is anyone's. A
         # relative path composes onto the client's default request base.
         return consumer_contracts(
             ctx,
             rows,
             KOTLIN_SYNTAX,
-            constants=string_constants(content, KOTLIN_SYNTAX),
+            constants=constants,
             path_only=True,
             rooted_only=True,
-        )
+        ) + consumer_contracts(ctx, retrofit, KOTLIN_SYNTAX, constants=constants)

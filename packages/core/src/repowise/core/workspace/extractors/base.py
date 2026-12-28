@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.test_paths import is_skippable_test_path
 
-from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
+from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST, SWIFT
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
@@ -72,7 +72,7 @@ def make_exclude_predicate(
 #: Where comments are ``//`` and ``/* */`` and ``#`` is code (a C# directive, a
 #: Rust or PHP attribute). VB and SQL are left out. A match in an unmasked
 #: file is never treated as commented out.
-_SLASH_COMMENT_SUFFIXES = JAVA | KOTLIN | GO | CSHARP | RUST | PHP | APEX | PROTO | {".prisma"}
+_SLASH_COMMENT_SUFFIXES = JAVA | KOTLIN | SWIFT | GO | CSHARP | RUST | PHP | APEX | PROTO | {".prisma"}
 _XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 

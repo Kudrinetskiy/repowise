@@ -130,7 +130,9 @@ CONTRACTS_FILENAME = "contracts.json"
 # the workspace repo whose routes its calls hit (#7549); ignores Python client
 # names inside other receivers (#7363) and reads explicit methods on aiohttp
 # route decorators (#7366).
-CONTRACTS_VERSION = 20
+# Re-extract unchanged checkouts: Swift requests and Kotlin Retrofit calls
+# are consumers, including Retrofit declarations previously read as JAX-RS.
+CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans

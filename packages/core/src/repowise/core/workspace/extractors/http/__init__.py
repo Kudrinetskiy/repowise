@@ -59,6 +59,7 @@ from .rust_axum import RustAxumDialect
 from .rust_clients import RustClientsDialect
 from .sinatra import SinatraDialect
 from .spring import SpringDialect
+from .swift_clients import SwiftClientsDialect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -109,6 +110,7 @@ CONSUMER_DIALECTS: tuple[ContractDialect, ...] = (
     RubyClientsDialect(),
     JavaClientsDialect(),
     KotlinClientsDialect(),
+    SwiftClientsDialect(),
     PhpClientsDialect(),
     ApexCalloutsDialect(),
     SpringClientsDialect(),
