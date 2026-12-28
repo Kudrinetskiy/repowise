@@ -81,6 +81,21 @@ def test_pages_left_stale_at_this_commit_keep_the_update_a_no_op(
     assert run.stale_pages_planned == 3
 
 
+def test_index_only_recovers_file_cards_despite_same_commit_stamp(
+    stale_pages: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run(tmp_path, wiki_rebuild=False)
+    run.index_only = True
+    run.state = {command.STALE_PAGES_PLANNED_KEY: "abc123", "docs_mode": "llm"}
+    monkeypatch.setattr(command, "_idle_stale_renderer_paths", lambda path: [])
+    command._assess_staleness(
+        SimpleNamespace(refresh_git=False, cascade_budget=None, defer_docs=False), run
+    )
+    assert run.stale_db_paths == ["a.cpp", "b.h"]
+    assert not run.stale_deterministic_ids
+    assert run.stale_pages_planned == 1
+
+
 def test_stale_pages_no_run_at_this_commit_planned_still_wake_the_update(
     stale_pages: None, tmp_path: Path
 ) -> None:

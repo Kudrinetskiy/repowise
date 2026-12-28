@@ -1381,8 +1381,13 @@ def _keep_planned_pages_stale(opts: UpdateOptions, run: UpdateRun) -> None:
         return
     if run.state.get(STALE_PAGES_PLANNED_KEY) != run.sync_point:
         return
-    run.stale_pages_planned = len(run.stale_db_paths) + len(run.stale_deterministic_ids)
-    run.stale_db_paths, run.stale_deterministic_ids = [], set()
+    # A structural run renders even the overflow file cards. The commit stamp
+    # proves planning, not persistence; do not hide missed cards behind it.
+    run.stale_pages_planned = len(run.stale_deterministic_ids)
+    run.stale_deterministic_ids = set()
+    if not run.index_only:
+        run.stale_pages_planned += len(run.stale_db_paths)
+        run.stale_db_paths = []
 
 
 def _file_pages_to_fill(run: UpdateRun, opts: UpdateOptions) -> bool:
@@ -2064,7 +2069,8 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     # What this plan leaves stale waits for the next commit, not the next idle run.
     # Only when it could render stale pages: one without a model leaves them for
     # an update at this commit that has one.
-    if can_regenerate_pages(run, opts):
+    renders_pages = can_regenerate_pages(run, opts)
+    if renders_pages:
         run.state[STALE_PAGES_PLANNED_KEY] = run.sync_point
     # The builder's cached pagerank spares a full-graph pass.
     from .deterministic import load_stale_file_page_ages
@@ -2085,6 +2091,12 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     stale_flow_pages(run, dry_run=opts.dry_run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _widen_for_full_render(run)
+    if renders_pages and run.index_only:
+        # Finalize the structural scope before loading stored complexity and
+        # git hotspots. Keep decay candidates for pages not actually rendered.
+        run.affected.regenerate = list(
+            dict.fromkeys([*run.affected.regenerate, *run.affected.decay_only])
+        )
     _report_page_plan(run)
 
 
@@ -2387,12 +2399,6 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         docs_deferred=opts.defer_docs,
     )
     if pages.docs_mode in {"deterministic", "llm"} and not opts.defer_docs:
-        # The cascade reports the structural and model dependents together.
-        # Render the structural paths now; preserved model page IDs can still
-        # be marked stale by persistence and are never given to the renderer.
-        run.affected.regenerate = list(
-            dict.fromkeys([*run.affected.regenerate, *run.affected.decay_only])
-        )
         _render_template_pages(opts, run, pages)
     _stage(run, "persist")
     with _errors_reported(run):

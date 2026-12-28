@@ -79,6 +79,35 @@ def test_neighbour_pages_get_their_stored_git_rows(tmp_path: Path) -> None:
     assert set(fresh) == {"a.py"}
 
 
+def test_index_only_cascade_has_hotspot_history_before_render(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import command
+    from repowise.cli.commands.update_cmd.options import UpdateRun
+    from repowise.core.pipeline import PhaseTimings
+
+    _seed(tmp_path, git_rows=[{"file_path": "index.ts", "is_hotspot": True}], pages=[])
+    run = UpdateRun(start=0.0, timings=PhaseTimings())
+    run.repo_path = tmp_path
+    run.index_only = True
+    run.state = {"docs_mode": "llm"}
+    run.working_tree_only = True
+    run.parsed_files = []
+    run.git_meta_map = {}
+    run.graph_builder = SimpleNamespace(graph=lambda: None, pagerank=lambda: {})
+    run.detector = SimpleNamespace(
+        get_affected_pages=lambda *a, **k: AffectedPages(
+            regenerate=["source.ts"], rename_patch=[], decay_only=["index.ts"]
+        )
+    )
+    monkeypatch.setattr(command, "_unpaged_file_paths", lambda run: [])
+    monkeypatch.setattr(command, "_stale_renderer_paths", lambda *a: [])
+    opts = SimpleNamespace(cascade_budget=1, verbose=False, dry_run=False, defer_docs=False)
+    command._plan_pages(opts, run)
+    command._analyze_changes(run)
+    assert run.render_git_meta.get("index.ts", {}).get("is_hotspot")
+    assert "index.ts" not in run.persisted_git_meta
+    assert run.affected.decay_only == ["index.ts"]
+
+
 def test_no_store_read_when_every_path_is_fresh(tmp_path: Path) -> None:
     fresh = {"a.py": {"commit_count_total": 4}}
     # No .repowise here: a read would fail; the map comes back as given.
