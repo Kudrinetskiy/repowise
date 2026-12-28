@@ -53,7 +53,7 @@ Routine isolation/restoration needs no additional approval. If the host cannot r
 - `<SKILL_ROOT>`: absolute path to this installed skill directory.
 - `<CLEANUP_RECEIPT>`: approved evidence-file path outside the target repository for the vector-only cleanup preview; it contains IDs and verification metadata, not index contents.
 
-Never paste unresolved placeholders. Target: patched `0.65.0` at `c640fa12f30b07b6749ac496adebe581dc823051`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
+Never paste unresolved placeholders. Target: patched `0.65.0` at `2c527b329922f1ae765f22ef6dfe7c60b5364ebf`. This runtime pin names the tested CLI code commit; `main` may additionally contain separately validated skill, helper and documentation changes that do not change the installed CLI. This document establishes no installed version or live-index state. Inspect the actual runtime/help. Installation, permanent MCP changes, reindex, and LLM work require applicable authorization; inspection alone grants none. Requested index maintenance using the installed/selected runtime and temporary isolation/restoration of existing MCP routes are covered by that maintenance task under the lifecycle above.
 
 ### Target 0.65 contracts
 
@@ -525,6 +525,19 @@ git status --short -- AGENTS.md
 ```
 
 Confirm `Last sync commit` equals HEAD, no approved structural repairs remain stale, eligible SQL/vector/FTS ID sets agree, and `AGENTS.md` did not change. Report the raw coordinator check and preserved stale concept prose separately; this recipe does not authorize its generation or require a global zero-stale count.
+
+### Same-HEAD recovery for stale structural cards
+
+If sync equals HEAD but SQL still shows stale/expired file or symbol cards, record their exact IDs and paths. A planned-commit stamp is not proof of persistence. On this pin the structural cascade loads stored Git history for dependent paths too: a re-export without declarations may qualify through its hotspot flag.
+
+After the common gates and recovery approval, intentionally preview one concrete member (workspace previews only select members):
+
+```bash
+REPOWISE_SKIP_EDITOR_SETUP=1 repowise update <REPO_ROOT> \
+  --no-workspace --no-agents --index-only --dry-run
+```
+
+Check the reconciliation count and scope against SQL; a count alone does not identify paths. For the approved scope repeat without `--dry-run`. No previous SHA or stamp edit is needed for marked cards. Verify fresh, searchable cards or justified retirement by ID, preserved model text and full doctor. If targets remain, stop and diagnose eligibility, stored Git rows and persistence; do not loop. A historical range missed without stale flags is a different case (12C). Model-written stale flows require separate approval and a generation preview, not this repair.
 
 ## Recipe 1B: Single-repository fast-to-full upgrade
 
